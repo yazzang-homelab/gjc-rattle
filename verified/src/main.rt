@@ -1,0 +1,147 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use core::hint::black_box;
+use gjc_hot::{count_newlines, find, newline_offsets, sse_event_end, utf8_floor};
+use std::time::Instant;
+
+#[unconfined]
+fn main() {
+    let mut text = Vec::with_capacity(64 << 20);
+    let mut x: u64 = 0x2545F4914F6CDD1D;
+    for _ in 0..1300000 {
+        if text.len() >= (64 << 20) {
+            break;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let len = 10 + (x % 90) as usize;
+        let ch = b'a' + (x % 26) as u8;
+        for _ in 0..len {
+            text.push(ch);
+        }
+        text.push(b'\n');
+    }
+    let mib = text.len() as f64 / (1 << 20) as f64;
+
+    let mut sse = Vec::new();
+    let sample = b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world lorem ipsum\"}}\n\n";
+    for _ in 0..31000 {
+        if sse.len() >= (4 << 20) {
+            break;
+        }
+        sse.extend_from_slice(sample);
+    }
+    let sse_mib = sse.len() as f64 / (1 << 20) as f64;
+    let needle = b"zzzz-not-present-needle";
+
+    let mut utf8_buf = String::with_capacity(4 << 20);
+    for _ in 0..200000 {
+        if utf8_buf.len() >= (4 << 20) {
+            break;
+        }
+        utf8_buf.push_str("가나다abc라마바xyz");
+    }
+    let utf8_mib = utf8_buf.len() as f64 / (1 << 20) as f64;
+
+    let mut best_cnt = 1e18_f64;
+    let mut c_cnt = 0usize;
+    for _ in 0..5 {
+        let t = Instant::now();
+        for _ in 0..5 {
+            c_cnt = black_box(count_newlines(black_box(&text)));
+        }
+        let dt = t.elapsed().as_secs_f64() / 5.0;
+        if dt < best_cnt {
+            best_cnt = dt;
+        }
+    }
+
+    let mut best_off = 1e18_f64;
+    let mut c_off_len = 0usize;
+    let mut c_off_last = 0usize;
+    for _ in 0..5 {
+        let t = Instant::now();
+        for _ in 0..3 {
+            let v = black_box(newline_offsets(black_box(&text)));
+            c_off_len = v.len();
+            c_off_last = if c_off_len > 0 { v[c_off_len - 1] } else { 0 };
+        }
+        let dt = t.elapsed().as_secs_f64() / 3.0;
+        if dt < best_off {
+            best_off = dt;
+        }
+    }
+
+    let mut best_find = 1e18_f64;
+    let mut c_find = None;
+    for _ in 0..5 {
+        let t = Instant::now();
+        for _ in 0..5 {
+            c_find = black_box(find(black_box(&text), black_box(needle)));
+        }
+        let dt = t.elapsed().as_secs_f64() / 5.0;
+        if dt < best_find {
+            best_find = dt;
+        }
+    }
+
+    let mut best_sse = 1e18_f64;
+    let mut c_sse = (0usize, 0usize);
+    for _ in 0..5 {
+        let t = Instant::now();
+        for _ in 0..20 {
+            let mut i: usize = 0;
+            let mut n: usize = 0;
+            let mut acc: usize = 0;
+            for _ in 0..100000 {
+                if let Some((body_end, end)) = sse_event_end(&sse[i..]) {
+                    acc = acc.wrapping_add(body_end ^ end);
+                    i += end;
+                    n += 1;
+                } else {
+                    break;
+                }
+            }
+            c_sse = black_box((n, acc));
+        }
+        let dt = t.elapsed().as_secs_f64() / 20.0;
+        if dt < best_sse {
+            best_sse = dt;
+        }
+    }
+
+    let mut best_utf8 = 1e18_f64;
+    let mut c_utf8 = 0usize;
+    let slen = utf8_buf.len();
+    for _ in 0..5 {
+        let t = Instant::now();
+        for _ in 0..20 {
+            let mut sum: usize = 0;
+            let mut max: usize = 1;
+            for _ in 0..1000000 {
+                if max >= slen {
+                    break;
+                }
+                sum = sum.wrapping_add(utf8_floor(&utf8_buf, max));
+                max += 7;
+            }
+            c_utf8 = black_box(sum);
+        }
+        let dt = t.elapsed().as_secs_f64() / 20.0;
+        if dt < best_utf8 {
+            best_utf8 = dt;
+        }
+    }
+
+    println!("text_bytes={} sse_bytes={} utf8_bytes={}", text.len(), sse.len(), utf8_buf.len());
+    println!("checksums: count={} offsets=({}, {}) find={:?} sse={:?} utf8_sum={}",
+        c_cnt, c_off_len, c_off_last, c_find, c_sse, c_utf8);
+    println!("function            Rattle-Proved MiB/s   best_ms");
+    println!("count_newlines      {:>19.1} {:>9.3}", mib / best_cnt, best_cnt * 1000.0);
+    println!("newline_offsets     {:>19.1} {:>9.3}", mib / best_off, best_off * 1000.0);
+    println!("find(miss)          {:>19.1} {:>9.3}", mib / best_find, best_find * 1000.0);
+    println!("sse_event_end       {:>19.1} {:>9.3}", sse_mib / best_sse, best_sse * 1000.0);
+    println!("utf8_floor(ops)     {:>19.1} {:>9.3}", utf8_mib / best_utf8, best_utf8 * 1000.0);
+}

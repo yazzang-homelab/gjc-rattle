@@ -1,0 +1,230 @@
+#![targets("x86_64-linux")]
+
+//! Rattle (AVX2 SIMD) port of gajae-rust's `gjc-hot` byte-scanning hot paths.
+
+use core::simd::prelude::*;
+
+const VLEN: usize = 32;
+
+#[total]
+#[inline]
+fn slices_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Count `\n` bytes in `buf` using 32-byte SIMD (`u8x32`).
+#[total]
+#[inline]
+pub fn count_newlines(buf: &[u8]) -> usize
+    ensures { result ≤ length buf.now }
+{
+    let len = buf.len();
+    let nl = u8x32::splat(b'\n');
+    let mut count: usize = 0;
+    let mut i: usize = 0;
+    while i + VLEN <= len {
+        let chunk = u8x32::from_slice(&buf[i..i + VLEN]);
+        let mask = chunk.simd_eq(nl).to_bitmask();
+        count += (mask as u32).count_ones() as usize;
+        i += VLEN;
+    }
+    while i < len {
+        if buf[i] == b'\n' {
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+/// Collect byte offsets of all `\n` in `buf`.
+#[total]
+pub fn newline_offsets(buf: &[u8]) -> Vec<usize> {
+    let len = buf.len();
+    let nl = u8x32::splat(b'\n');
+    let mut out: Vec<usize> = Vec::with_capacity(len / 64);
+    let mut i: usize = 0;
+    while i + VLEN <= len {
+        let chunk = u8x32::from_slice(&buf[i..i + VLEN]);
+        let mut mask = chunk.simd_eq(nl).to_bitmask();
+        while mask != 0 {
+            let bit = mask.trailing_zeros() as usize;
+            out.push(i + bit);
+            mask &= mask - 1;
+        }
+        i += VLEN;
+    }
+    while i < len {
+        if buf[i] == b'\n' {
+            out.push(i);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Zero-allocation chunked variant matching `gjc_hot_newline_offsets`.
+#[total]
+pub fn newline_offsets_chunked(buf: &[u8], start: usize, out: &mut [usize]) -> (usize, usize)
+    ensures { (result.0 ≤ length out.old) × (result.1 ≤ length buf.now) }
+{
+    let len = buf.len();
+    let cap = out.len();
+    let nl = u8x32::splat(b'\n');
+    let mut n: usize = 0;
+    let mut i: usize = if start < len { start } else { len };
+    while i + VLEN <= len && n + VLEN <= cap {
+        let chunk = u8x32::from_slice(&buf[i..i + VLEN]);
+        let mut mask = chunk.simd_eq(nl).to_bitmask();
+        while mask != 0 && n < cap {
+            let bit = mask.trailing_zeros() as usize;
+            out[n] = i + bit;
+            n += 1;
+            mask &= mask - 1;
+        }
+        i += VLEN;
+    }
+    while i < len && n < cap {
+        if buf[i] == b'\n' {
+            out[n] = i;
+            n += 1;
+        }
+        i += 1;
+    }
+    (n, i)
+}
+
+/// Find SSE event boundary (`\n\n`, `\r\n\r\n`, `\r\r`, or mixed).
+/// Returns `Some((body_end, total_consumed))`.
+#[total]
+pub fn sse_event_end(buf: &[u8]) -> Option<(usize, usize)>
+    ensures { (b e : ℕ) → result ≡ Some (b, e) → (b < e) × (e ≤ length buf.now) }
+{
+    let len = buf.len();
+    let nl = u8x32::splat(b'\n');
+    let cr = u8x32::splat(b'\r');
+    let mut i: usize = 0;
+    while i < len {
+        while i + VLEN <= len {
+            let chunk = u8x32::from_slice(&buf[i..i + VLEN]);
+            let m = (chunk.simd_eq(nl).to_bitmask() | chunk.simd_eq(cr).to_bitmask()) as u32;
+            if m != 0 {
+                i += m.trailing_zeros() as usize;
+                break;
+            }
+            i += VLEN;
+        }
+        if i + VLEN > len {
+            while i < len && buf[i] != b'\n' && buf[i] != b'\r' {
+                i += 1;
+            }
+        }
+        if i >= len {
+            break;
+        }
+        let line_end = i;
+        let mut j = i;
+        if buf[j] == b'\r' {
+            j += 1;
+            if j >= len {
+                return None;
+            }
+            if buf[j] == b'\n' {
+                j += 1;
+            }
+        } else {
+            j += 1;
+        }
+        if j >= len {
+            return None;
+        }
+        if buf[j] == b'\n' {
+            return Some((line_end, j + 1));
+        }
+        if buf[j] == b'\r' {
+            if j + 1 >= len {
+                return None;
+            }
+            let end = if buf[j + 1] == b'\n' { j + 2 } else { j + 1 };
+            return Some((line_end, end));
+        }
+        i = j;
+    }
+    None
+}
+
+/// First occurrence of `needle` in `hay` using first+last byte SIMD prefilter.
+#[total]
+pub fn find(hay: &[u8], needle: &[u8]) -> Option<usize>
+    ensures { (p : ℕ) → result ≡ Some p → p + length needle.now ≤ length hay.now }
+{
+    let nlen = needle.len();
+    if nlen == 0 {
+        return Some(0);
+    }
+    let hlen = hay.len();
+    if nlen > hlen {
+        return None;
+    }
+    let first = needle[0];
+    let last = needle[nlen - 1];
+    let vfirst = u8x32::splat(first);
+    let vlast = u8x32::splat(last);
+    let limit = hlen - nlen;
+    let mut i: usize = 0;
+    while i + VLEN <= limit + 1 {
+        let a = u8x32::from_slice(&hay[i..i + VLEN]);
+        let b = u8x32::from_slice(&hay[i + nlen - 1..i + nlen - 1 + VLEN]);
+        let mut m = (a.simd_eq(vfirst).to_bitmask() & b.simd_eq(vlast).to_bitmask()) as u32;
+        while m != 0 {
+            let pos = i + (m.trailing_zeros() as usize);
+            if slices_eq(&hay[pos..pos + nlen], needle) {
+                return Some(pos);
+            }
+            m &= m - 1;
+        }
+        i += VLEN;
+    }
+    while i <= limit {
+        if hay[i] == first && slices_eq(&hay[i..i + nlen], needle) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Truncation length <= `max` aligned to a UTF-8 char boundary.
+#[total]
+#[inline]
+pub fn utf8_floor_bytes(buf: &[u8], max: usize) -> usize
+    ensures { (result ≤ max) × (result ≤ length buf.now) }
+{
+    let len = buf.len();
+    if max >= len {
+        return len;
+    }
+    let mut i = max;
+    while i > 0 && buf[i].cast_signed() < -64 {
+        i -= 1;
+    }
+    i
+}
+
+#[total]
+#[inline]
+pub fn utf8_floor(s: &str, max: usize) -> usize
+    ensures { (result ≤ max) × (result ≤ length s.now) }
+{
+    utf8_floor_bytes(s.as_bytes(), max)
+}

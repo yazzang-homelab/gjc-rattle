@@ -1,0 +1,69 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleGenerated.Prelude use length, ◌≡◌
+from Rattle.gjc_hot.crate.given use
+    count_newlines-given, find-given, newline_offsets-given,
+    newline_offsets_chunked-given, slices_eq-given, sse_event_end-given,
+    utf8_floor_bytes-given
+
+abbrev pub slices_eq {𝓁} : slices_eq-given {𝓁, _}
+slices_eq = record {
+    loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now);
+    loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub utf8_floor_bytes {𝓁} : utf8_floor_bytes-given {𝓁, _}
+utf8_floor_bytes = record {
+    loop-i = λ now. (now.i ≤ now.max) × (now.i < now.len);
+    loop-i-measure = λ now. now.i;
+}
+
+abbrev pub count_newlines {𝓁} : count_newlines-given {𝓁, _}
+count_newlines = record {
+    loop-i = λ now. (now.i ≤ now.len) × (now.count ≤ now.i);
+    loop-i-measure = λ now. now.len - now.i;
+    loop-i-2 = λ now. (now.i ≤ now.len) × (now.count ≤ now.i);
+    loop-i-2-measure = λ now. now.len - now.i;
+}
+
+abbrev pub newline_offsets {𝓁} : newline_offsets-given {𝓁, _}
+newline_offsets = record {
+    loop-i = λ now. now.i ≤ now.len;
+    loop-i-measure = λ now. now.len - now.i;
+    loop-mask = λ now. (now.i + 32 ≤ now.len) × (now.mask < 2 ^ 32);
+    loop-mask-measure = λ now. now.mask;
+    loop-i-2 = λ now. now.i ≤ now.len;
+    loop-i-2-measure = λ now. now.len - now.i;
+}
+
+abbrev pub newline_offsets_chunked {𝓁} : newline_offsets_chunked-given {𝓁, _}
+newline_offsets_chunked = record {
+    loop-i = λ now. (now.i ≤ now.len) × (now.n ≤ now.cap);
+    loop-i-measure = λ now. now.len - now.i;
+    loop-mask = λ now. (now.i + 32 ≤ now.len) × (now.n ≤ now.cap) × (now.mask < 2 ^ 32);
+    loop-mask-measure = λ now. now.mask;
+    loop-i-2 = λ now. (now.i ≤ now.len) × (now.n ≤ now.cap);
+    loop-i-2-measure = λ now. now.len - now.i;
+}
+
+abbrev pub sse_event_end {𝓁} : sse_event_end-given {𝓁, _}
+sse_event_end = record {
+    loop-i = λ now. now.i ≤ now.len;
+    loop-i-measure = λ now. now.len - now.i;
+    loop-i-2 = λ now. (now.i-initial ≤ now.i) × (now.i ≤ now.len);
+    loop-i-2-measure = λ now. now.len - now.i;
+    loop-i-then-i-len = λ now. (now.i-initial ≤ now.i) × (now.i ≤ now.len);
+    loop-i-then-i-len-measure = λ now. now.len - now.i;
+}
+
+abbrev pub find {𝓁} : find-given {𝓁, _}
+find = record {
+    loop-i = λ now. (now.i ≤ now.limit + 1) × (now.limit + now.nlen ≡ now.hlen) × (0 < now.nlen);
+    loop-i-measure = λ now. (now.limit + 1) - now.i;
+    loop-m = λ now. (now.i + 32 ≤ now.limit + 1) × (now.limit + now.nlen ≡ now.hlen) × (0 < now.nlen) × (now.m < 2 ^ 32);
+    loop-m-measure = λ now. now.m;
+    loop-i-2 = λ now. (now.i ≤ now.limit + 1) × (now.limit + now.nlen ≡ now.hlen) × (0 < now.nlen);
+    loop-i-2-measure = λ now. (now.limit + 1) - now.i;
+}

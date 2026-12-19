@@ -1,0 +1,375 @@
+#![targets("x86_64-linux")]
+
+use core::hint::black_box;
+use gjc_hot::{count_newlines, find, newline_offsets, sse_event_end, utf8_floor};
+use std::env;
+use std::time::Instant;
+
+mod reference {
+    pub fn count_newlines(buf: &[u8]) -> usize {
+        let mut c = 0;
+        let mut i = 0;
+        while i < buf.len() {
+            if buf[i] == b'\n' {
+                c += 1;
+            }
+            i += 1;
+        }
+        c
+    }
+
+    pub fn newline_offsets(buf: &[u8]) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < buf.len() {
+            if buf[i] == b'\n' {
+                out.push(i);
+            }
+            i += 1;
+        }
+        out
+    }
+
+    pub fn sse_event_end(buf: &[u8]) -> Option<(usize, usize)> {
+        let len = buf.len();
+        let mut i = 0;
+        while i < len {
+            while i < len && buf[i] != b'\n' && buf[i] != b'\r' {
+                i += 1;
+            }
+            if i >= len {
+                return None;
+            }
+            let line_end = i;
+            let mut j = i;
+            if buf[j] == b'\r' {
+                j += 1;
+                if j >= len {
+                    return None;
+                }
+                if buf[j] == b'\n' {
+                    j += 1;
+                }
+            } else {
+                j += 1;
+            }
+            if j >= len {
+                return None;
+            }
+            if buf[j] == b'\n' {
+                return Some((line_end, j + 1));
+            }
+            if buf[j] == b'\r' {
+                if j + 1 >= len {
+                    return None;
+                }
+                let end = if buf[j + 1] == b'\n' { j + 2 } else { j + 1 };
+                return Some((line_end, end));
+            }
+            i = j;
+        }
+        None
+    }
+
+    pub fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        let nlen = needle.len();
+        if nlen == 0 {
+            return Some(0);
+        }
+        if nlen > hay.len() {
+            return None;
+        }
+        let limit = hay.len() - nlen;
+        let mut i = 0;
+        while i <= limit {
+            let mut k = 0;
+            let mut ok = true;
+            while k < nlen {
+                if hay[i + k] != needle[k] {
+                    ok = false;
+                    break;
+                }
+                k += 1;
+            }
+            if ok {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    pub fn utf8_floor(s: &str, max: usize) -> usize {
+        if max >= s.len() {
+            return s.len();
+        }
+        let mut i = max;
+        while !s.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    }
+}
+
+#[derive(Drop)]
+struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        self.state
+    }
+
+    fn bytes(&mut self, len: usize, alphabet: &[u8]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(len);
+        let alen = alphabet.len() as u64;
+        let mut i = 0;
+        while i < len {
+            let idx = (self.next() % alen) as usize;
+            v.push(alphabet[idx]);
+            i += 1;
+        }
+        v
+    }
+}
+
+fn vec_eq(a: &[usize], b: &[usize]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn run_tests() {
+    assert_eq!(sse_event_end(b"data: a\n\nrest"), Some((7, 9)));
+    assert_eq!(sse_event_end(b"data: a\r\n\r\nrest"), Some((7, 11)));
+    assert_eq!(sse_event_end(b"data: a\r\rrest"), Some((7, 9)));
+    assert_eq!(sse_event_end(b"a\nb\n\n"), Some((3, 5)));
+    assert_eq!(sse_event_end(b"data: a\n"), None);
+    assert_eq!(sse_event_end(b"data: a\r\n\r"), None);
+    assert_eq!(sse_event_end(b""), None);
+    assert_eq!(sse_event_end(b"\n\n"), Some((0, 2)));
+
+    // 20,000-round differential fuzz test
+    let mut rng = Rng {
+        state: 0x9E37_79B9_7F4A_7C15,
+    };
+    let mut round: usize = 0;
+    while round < 20_000 {
+        let len = (rng.next() % 200) as usize;
+        let buf = rng.bytes(len, b"ab\n\r: ");
+        assert_eq!(count_newlines(&buf), reference::count_newlines(&buf));
+        assert!(vec_eq(&newline_offsets(&buf), &reference::newline_offsets(&buf)));
+        assert_eq!(sse_event_end(&buf), reference::sse_event_end(&buf));
+        let nlen = (rng.next() % 5) as usize;
+        let needle = rng.bytes(nlen, b"ab\n");
+        assert_eq!(find(&buf, &needle), reference::find(&buf, &needle));
+        round += 1;
+    }
+
+    // Large inputs
+    let mut rng2 = Rng { state: 42 };
+    let big = rng2.bytes(1 << 20, b"abcdefgh\n");
+    assert!(vec_eq(&newline_offsets(&big), &reference::newline_offsets(&big)));
+    let mut hay = vec![b'x'; 100_000];
+    hay.extend_from_slice(b"needle");
+    assert_eq!(find(&hay, b"needle"), Some(100_000));
+    assert_eq!(find(&hay, b"needlf"), None);
+    assert_eq!(find(b"abc", b""), Some(0));
+    assert_eq!(find(b"ab", b"abc"), None);
+
+    // utf8_floor boundaries
+    let s = "가나다abc";
+    let mut max: usize = 0;
+    while max <= s.len() + 2 {
+        let got = utf8_floor(s, max);
+        assert_eq!(got, reference::utf8_floor(s, max));
+        assert!(s.is_char_boundary(got));
+        max += 1;
+    }
+
+    println!("ALL TESTS PASSED (20,000 differential rounds + unit tests)");
+}
+
+fn split_sse(buf: &[u8]) -> (usize, usize) {
+    let mut i: usize = 0;
+    let mut n: usize = 0;
+    let mut acc: usize = 0;
+    while let Some((body_end, end)) = sse_event_end(&buf[i..]) {
+        acc = acc.wrapping_add(body_end ^ end);
+        i += end;
+        n += 1;
+    }
+    (n, acc)
+}
+
+fn run_utf8(s: &str) -> usize {
+    let mut sum: usize = 0;
+    let mut max: usize = 1;
+    let slen = s.len();
+    while max < slen {
+        sum = sum.wrapping_add(utf8_floor(s, max));
+        max += 7;
+    }
+    sum
+}
+
+fn run_bench() {
+    // 64 MiB text with xorshift 0x2545F4914F6CDD1D
+    let mut text = Vec::with_capacity(64 << 20);
+    let mut x: u64 = 0x2545F4914F6CDD1D;
+    let mut target_len = 64 << 20;
+    while text.len() < target_len {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let len = 10 + (x % 90) as usize;
+        let ch = b'a' + (x % 26) as u8;
+        let mut k = 0;
+        while k < len {
+            text.push(ch);
+            k += 1;
+        }
+        text.push(b'\n');
+    }
+    let mib = text.len() as f64 / (1 << 20) as f64;
+
+    // 4 MiB SSE stream
+    let mut sse = Vec::new();
+    let sample = b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world lorem ipsum\"}}\n\n";
+    while sse.len() < (4 << 20) {
+        sse.extend_from_slice(sample);
+    }
+    let sse_mib = sse.len() as f64 / (1 << 20) as f64;
+    let needle = b"zzzz-not-present-needle";
+
+    // ~4 MiB UTF-8 string
+    let mut utf8_buf = String::with_capacity(4 << 20);
+    while utf8_buf.len() < (4 << 20) {
+        utf8_buf.push_str("가나다abc라마바xyz");
+    }
+    let utf8_mib = utf8_buf.len() as f64 / (1 << 20) as f64;
+
+    // Best of 5 rounds
+    let mut best_cnt = 1e18_f64;
+    let mut c_cnt = 0usize;
+    let mut r = 0;
+    while r < 5 {
+        let t = Instant::now();
+        let mut rep = 0;
+        while rep < 5 {
+            c_cnt = black_box(count_newlines(black_box(&text)));
+            rep += 1;
+        }
+        let dt = t.elapsed().as_secs_f64() / 5.0;
+        if dt < best_cnt {
+            best_cnt = dt;
+        }
+        r += 1;
+    }
+
+    let mut best_off = 1e18_f64;
+    let mut c_off_len = 0usize;
+    let mut c_off_last = 0usize;
+    r = 0;
+    while r < 5 {
+        let t = Instant::now();
+        let mut rep = 0;
+        while rep < 3 {
+            let v = black_box(newline_offsets(black_box(&text)));
+            c_off_len = v.len();
+            c_off_last = if c_off_len > 0 { v[c_off_len - 1] } else { 0 };
+            rep += 1;
+        }
+        let dt = t.elapsed().as_secs_f64() / 3.0;
+        if dt < best_off {
+            best_off = dt;
+        }
+        r += 1;
+    }
+
+    let mut best_find = 1e18_f64;
+    let mut c_find = None;
+    r = 0;
+    while r < 5 {
+        let t = Instant::now();
+        let mut rep = 0;
+        while rep < 5 {
+            c_find = black_box(find(black_box(&text), black_box(needle)));
+            rep += 1;
+        }
+        let dt = t.elapsed().as_secs_f64() / 5.0;
+        if dt < best_find {
+            best_find = dt;
+        }
+        r += 1;
+    }
+
+    let mut best_sse = 1e18_f64;
+    let mut c_sse = (0usize, 0usize);
+    r = 0;
+    while r < 5 {
+        let t = Instant::now();
+        let mut rep = 0;
+        while rep < 20 {
+            c_sse = black_box(split_sse(black_box(&sse)));
+            rep += 1;
+        }
+        let dt = t.elapsed().as_secs_f64() / 20.0;
+        if dt < best_sse {
+            best_sse = dt;
+        }
+        r += 1;
+    }
+
+    let mut best_utf8 = 1e18_f64;
+    let mut c_utf8 = 0usize;
+    r = 0;
+    while r < 5 {
+        let t = Instant::now();
+        let mut rep = 0;
+        while rep < 20 {
+            c_utf8 = black_box(run_utf8(black_box(&utf8_buf)));
+            rep += 1;
+        }
+        let dt = t.elapsed().as_secs_f64() / 20.0;
+        if dt < best_utf8 {
+            best_utf8 = dt;
+        }
+        r += 1;
+    }
+
+    println!("text_bytes={} sse_bytes={} utf8_bytes={}", text.len(), sse.len(), utf8_buf.len());
+    println!("checksums: count={} offsets=({}, {}) find={:?} sse={:?} utf8_sum={}",
+        c_cnt, c_off_len, c_off_last, c_find, c_sse, c_utf8);
+    println!("function            Rattle MiB/s   best_ms");
+    println!("count_newlines      {:>12.1} {:>9.3}", mib / best_cnt, best_cnt * 1000.0);
+    println!("newline_offsets     {:>12.1} {:>9.3}", mib / best_off, best_off * 1000.0);
+    println!("find(miss)          {:>12.1} {:>9.3}", mib / best_find, best_find * 1000.0);
+    println!("sse_event_end       {:>12.1} {:>9.3}", sse_mib / best_sse, best_sse * 1000.0);
+    println!("utf8_floor(ops)     {:>12.1} {:>9.3}", utf8_mib / best_utf8, best_utf8 * 1000.0);
+}
+
+#[unconfined]
+fn main() {
+    let arg = env::args().nth(1);
+    match arg.as_deref() {
+        Some("--test") => run_tests(),
+        Some("--bench") => run_bench(),
+        _ => {
+            run_tests();
+            run_bench();
+        }
+    }
+}

@@ -1,0 +1,5 @@
+bazel-*
+user.bazelrc
+**/target/
+node_modules/
+*.log

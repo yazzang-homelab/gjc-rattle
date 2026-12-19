@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "gjc_hot_bench",
+    fallback = False,
+    o3 = True,
+    proved = False,
+    whole_program = True,
+    deps = [
+        "//:gjc_hot",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_binary(
+    name = "gjc_hot_bench_dev",
+    proved = False,
+    deps = [
+        "//:gjc_hot",
+        "@rattle//library/std",
+    ],
+)

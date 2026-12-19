@@ -1,0 +1,16 @@
+This repository (`gjc-rattle`) is a Rattle port and 3-way benchmark of the byte-scanning
+hot-path functions from `gajae-rust` (`gjc-hot`), benchmarked alongside `gjc` upstream
+(TypeScript / Bun) and `gjc-rust` (Rust / `memchr`).
+
+Third-party attributions and licenses:
+
+1. `Yeachan-Heo/gajae-code` (gjc) — MIT License
+   Copyright (c) 2025-2026 Yeachan-Heo and Gajae Code Contributors
+   https://github.com/Yeachan-Heo/gajae-code
+
+2. `yazzang-homelab/gajae-rust` (`gjcn`, `gjc-hot`) — MIT License
+   https://github.com/yazzang-homelab/gajae-rust
+
+3. `anthropics/rattle` / `yazzang-homelab/rattle` — Apache License 2.0
+   Copyright 2026 Anthropic PBC
+   https://github.com/yazzang-homelab/rattle
