@@ -1,4 +1,1032 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Prim use no, yes
+from RattleIntegers.Proofs.Integer use integers
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleGenerated.Prelude use
+    Bool, List, Some, [], cond, drop, eqb, false, length, min, refl, take, true, ◌&&◌, ◌++◌, ◌∷◌,
+    ◌≡◌, ◌≢◌, ◌||◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-zip_with, test_bit-bitmask
+from Rattle.core.specs.Numbers.Bits use TrailingZeros, count_ones
+from Rattle.core.specs.Numbers.Simd use bitmask
+from Rattle.core.specs.Sequences.Slice use between
+from native.Bits use
+    bit_and-le_left, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-mod-two-pow,
+    test_bit-suc, test_bit-zero, test_bit_def, two-pow-le-two-pow, two-pow-pos, zero-test_bit
+from native.Bool use eqb
+from native.Decide use dec_lt
+from native.List use
+    get_elem?, get_or, get_or-drop, get_or-replicate, get_or-take, length-drop, length-replicate,
+    length-take_of_le, replicate, set
+from native.Nat use div-div-eq-div-mul, div-eq_of_lt, pow-succ', sub-zero, suc-sub-suc
+from std.List use append-nil, append_assoc, zip_with
+from std.Logic use inl, inr
+from std.Path use ap, fun_ext, subst, sym, ◌∙◌
+from Rattle.gjc_hot.specs use IsCont, IsMatchAt, IsSseAt, count_nl, is_nl_or_cr, nl_offsets, set_bits, set_bits_from
+from Rattle.gjc_hot.crate.needs use
+    count_newlines-loop-i-2-preserved-goal, count_newlines-loop-i-preserved-goal,
+    count_newlines-returns-goal, find-loop-i-2-preserved-goal, find-loop-i-init-goal,
+    find-loop-i-preserved-goal, find-loop-m-init-goal, find-loop-m-preserved-goal,
+    find-returns-then-slices_eq-2-clause-hit-goal, find-returns-then-slices_eq-clause-first-goal,
+    find-returns-then-slices_eq-clause-hit-goal, newline_offsets-loop-i-2-preserved-goal,
+    newline_offsets-loop-mask-init-goal, newline_offsets-loop-mask-preserved-goal,
+    newline_offsets-returns-goal, newline_offsets_chunked-loop-i-2-preserved-goal,
+    newline_offsets_chunked-loop-i-preserved-goal, newline_offsets_chunked-loop-mask-init-goal,
+    newline_offsets_chunked-loop-mask-preserved-goal, slices_eq-loop-i-preserved-goal,
+    slices_eq-returns-goal, sse_event_end-loop-i-2-preserved-goal,
+    sse_event_end-loop-i-then-i-len-preserved-goal, sse_event_end-returns-then-buf-eq10-goal,
+    sse_event_end-returns-then-buf-eq13-goal, utf8_floor_bytes-loop-i-preserved-goal,
+    utf8_floor_bytes-returns-clause-lead-goal
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Helper list lemmas ----
+
+take-append-one : {A : Type 0} (xs : List A) (i : ℕ) (v : A)
+    → get_elem? xs i ≡ Some v
+    → take (suc i) xs ≡ take i xs ++ [ v ]
+take-append-one [] _ _ h = absurd (cc only h)
+take-append-one (x ∷ rest) zero v h = grind_qf only h
+take-append-one (x ∷ rest) (suc i) v h = λ j. x ∷ take-append-one rest i v h j
+
+take-of-ge : {A : Type 0} (xs : List A) (n : ℕ) → length xs ≤ n → take n xs ≡ xs
+take-of-ge [] zero _ = refl
+take-of-ge [] (suc _) _ = refl
+take-of-ge (x ∷ rest) zero h = absurd (omega only h)
+take-of-ge (x ∷ rest) (suc n) h = λ j. x ∷ take-of-ge rest n (omega only h) j
+
+take-nil : {A : Type 0} (n : ℕ) → take {A = A} n [] ≡ []
+take-nil zero = refl
+take-nil (suc _) = refl
+
+drop-nil : {A : Type 0} (n : ℕ) → drop {A = A} n [] ≡ []
+drop-nil zero = refl
+drop-nil (suc _) = refl
+
+take-add-between : {A : Type 0} (xs : List A) (i k : ℕ)
+    → take (i + k) xs ≡ take i xs ++ between xs i (i + k)
+unfolding between
+take-add-between xs zero k = refl
+take-add-between [] (suc i) k =
+    take-nil (suc i + k) ∙ sym (ap (drop (suc i)) (take-nil (suc i + k)) ∙ drop-nil (suc i))
+take-add-between (x ∷ rest) (suc i) k =
+    let ih = take-add-between rest i k in
+    let s : suc i + k ≡ suc (i + k) = omega in
+    ap (λ n. take n (x ∷ rest)) s
+    ∙ (λ j. x ∷ ih j)
+    ∙ ap (λ n. take (suc i) (x ∷ rest) ++ drop (suc i) (take n (x ∷ rest))) (sym s)
+
+take-set-push : {A : Type 0} (xs : List A) (n : ℕ) (v : A)
+    → n < length xs
+    → take (suc n) (set xs n v) ≡ take n xs ++ [ v ]
+take-set-push [] _ _ h = absurd (omega only h)
+take-set-push (x ∷ rest) zero v _ = refl
+take-set-push (x ∷ rest) (suc n) v h = λ j. x ∷ take-set-push rest n v (omega only h) j
+
+get_elem?-eq-get_or-val : (xs : List ℕ) (i v : ℕ)
+    → get_elem? xs i ≡ Some v
+    → get_or xs i 0 ≡ v
+get_elem?-eq-get_or-val [] _ _ h = absurd (cc only h)
+get_elem?-eq-get_or-val (x ∷ rest) zero v h = grind_qf only h
+get_elem?-eq-get_or-val (x ∷ rest) (suc i) v h = get_elem?-eq-get_or-val rest i v h
+
+-- ---- Bit borrowing lemma (modeled directly on `examples/ray_tracer/lanes/proofs/Bits.antt`) ----
+
+borrowed : (k j n : ℕ)
+    → ((i : ℕ) → i < k → test_bit n i ≡ false)
+    → test_bit n k ≡ true
+    → (test_bit n j && test_bit (n - 1) j) ≡ cond (eqb j k) false (test_bit n j)
+borrowed zero zero n _ lowest = grind_qf (test_bit-zero n, test_bit-zero (n - 1))
+borrowed zero (suc j) n _ lowest =
+    grind_qf (test_bit-zero n, test_bit-suc n j, test_bit-suc (n - 1) j)
+borrowed (suc k) zero n below _ = grind_qf (below 0)
+borrowed (suc k) (suc j) n below lowest =
+    let half =
+      borrowed k j (n / 2) (λ i _h. grind_qf (below (suc i), test_bit-suc n i))
+        (grind_qf (test_bit-suc n k)) in
+    grind_qf (below 0, test_bit-zero n, test_bit-suc n j, test_bit-suc (n - 1) j)
+
+test_bit-clear-lowest-w : (w n k j : ℕ)
+    → TrailingZeros w n k
+    → ¬ (n ≡ 0)
+    → test_bit (bit_and n (n - 1)) j ≡ cond (eqb j k) false (test_bit n j)
+test_bit-clear-lowest-w w n k j zeros nonzero =
+    let has : test_bit n k ≡ true = grind_qf (zeros.below_one, test_bit_def n k) in
+    let low : (i : ℕ) → i < k → test_bit n i ≡ false =
+        λ i lower. grind_qf (test_bit-mod-two-pow k n i, zero-test_bit i) in
+    rw (test_bit-bit_and n (n - 1) j) (borrowed k j n low has)
+
+test_bit-clear-lowest : (n k j : ℕ)
+    → TrailingZeros 64 n k
+    → ¬ (n ≡ 0)
+    → test_bit (bit_and n (n - 1)) j ≡ cond (eqb j k) false (test_bit n j)
+test_bit-clear-lowest = test_bit-clear-lowest-w 64
+
+-- ---- `count_nl` & SIMD bitmask lemmas ----
+
+count_nl-append : (xs ys : List ℕ) → count_nl (xs ++ ys) ≡ count_nl xs + count_nl ys
+count_nl-append [] ys = omega
+count_nl-append (x ∷ xs) ys = grind (count_nl-append xs ys)
+
+count_ones-div2 : (k n : ℕ) → count_ones k (n / 2) + n % 2 ≡ count_ones (suc k) n
+count_ones-div2 zero n = grind_qf
+count_ones-div2 (suc k) n =
+    let ih = count_ones-div2 k n in
+    let d : n / 2 / 2 ^ k ≡ n / 2 ^ suc k = div-div-eq-div-mul n 2 (2 ^ k) ∙ ap (λ x. n / x) (sym (pow-succ' 2 k)) in
+    omega (ih, d)
+
+count_ones-eq-count_nl : (bs : List ℕ) (w : ℕ)
+    → length bs ≡ w
+    → count_ones w (bitmask (zip_with eqb bs (replicate w 10))) ≡ count_nl bs
+unfolding replicate zip_with
+count_ones-eq-count_nl [] zero _ = refl
+count_ones-eq-count_nl [] (suc w) h = absurd (omega only h)
+count_ones-eq-count_nl (b ∷ rest) zero h = absurd (omega only h)
+count_ones-eq-count_nl (b ∷ rest) (suc w) h =
+    let m = bitmask (eqb b 10 ∷ zip_with eqb rest (replicate w 10)) in
+    let tail_m = bitmask (zip_with eqb rest (replicate w 10)) in
+    let ih = count_ones-eq-count_nl rest w (omega only h) in
+    let shift : count_ones (suc w) m ≡ count_ones w (m / 2) + m % 2 = sym (count_ones-div2 w m) in
+    let div2 : m / 2 ≡ tail_m = grind_qf in
+    let mod2 : m % 2 ≡ cond (eqb b 10) 1 0 = grind_qf in
+    rw (shift, div2, mod2, ih) grind_qf
+
+-- ---- `nl_offsets` & `set_bits` lemmas ----
+
+nl_offsets-append : (xs ys : List ℕ) (base : ℕ)
+    → nl_offsets (xs ++ ys) base ≡ nl_offsets xs base ++ nl_offsets ys (base + length xs)
+nl_offsets-append [] ys base = ap (nl_offsets ys) omega
+nl_offsets-append (x ∷ xs) ys base =
+    let ih = nl_offsets-append xs ys (suc base) in
+    let s : suc base + length xs ≡ base + suc (length xs) = omega in
+    let ih' = ih ∙ ap (λ n. nl_offsets xs (suc base) ++ nl_offsets ys n) s in
+    grind (ih', append_assoc)
+
+set_bits_from-clear-lowest : (w m k base tz : ℕ)
+    → TrailingZeros 64 m tz
+    → ¬ (m ≡ 0)
+    → k ≤ tz → tz < k + w
+    → set_bits_from w m k base ≡ (base + tz) ∷ set_bits_from w (bit_and m (m - 1)) k base
+set_bits_from-clear-lowest zero m k base tz _ _ kle lt = absurd (omega only (kle, lt))
+set_bits_from-clear-lowest (suc w) m k base tz zeros nonzero kle lt =
+    let b_clear = test_bit-clear-lowest m tz k zeros nonzero in
+    let b_def_m = test_bit_def m k in
+    let b_def_c = test_bit_def (bit_and m (m - 1)) k in
+    elim (dec_lt k tz) [
+      | yes klt ↦
+          let m_low : test_bit m k ≡ false = grind_qf (test_bit-mod-two-pow tz m k, zero-test_bit k) in
+          let m0 : m / 2 ^ k % 2 ≡ 0 = grind_qf (b_def_m, m_low) in
+          let c0 : bit_and m (m - 1) / 2 ^ k % 2 ≡ 0 = grind_qf (b_def_c, b_clear, m_low) in
+          let ih = set_bits_from-clear-lowest w m (suc k) base tz zeros nonzero (omega only klt) (omega only lt) in
+          grind_qf (m0, c0, ih)
+      | no nlt ↦
+          let eq : k ≡ tz = omega only (kle, nlt) in
+          let m_one : test_bit m k ≡ true = grind_qf (eq, zeros.below_one, b_def_m) in
+          let m1 : m / 2 ^ k % 2 ≡ 1 = grind_qf (b_def_m, m_one) in
+          let c0 : bit_and m (m - 1) / 2 ^ k % 2 ≡ 0 = grind_qf (b_def_c, b_clear, eq) in
+          let tail_eq : set_bits_from w m (suc k) base ≡ set_bits_from w (bit_and m (m - 1)) (suc k) base =
+              set_bits_from-ext w m (bit_and m (m - 1)) (suc k) base
+                (λ j jge.
+                  let b_j = test_bit-clear-lowest m tz j zeros nonzero in
+                  grind_qf (test_bit_def m j, test_bit_def (bit_and m (m - 1)) j, b_j, eq, jge)) in
+          grind_qf (eq, m1, c0, tail_eq)
+    ]
+  where
+    set_bits_from-ext : (w' a b k' base' : ℕ)
+        → ((j : ℕ) → k' ≤ j → a / 2 ^ j % 2 ≡ b / 2 ^ j % 2)
+        → set_bits_from w' a k' base' ≡ set_bits_from w' b k' base'
+    set_bits_from-ext zero _ _ _ _ _ = refl
+    set_bits_from-ext (suc w') a b k' base' heq =
+        let head = heq k' omega in
+        let ih = set_bits_from-ext w' a b (suc k') base' (λ j jge. heq j (omega only jge)) in
+        grind_qf (head, ih)
+
+set_bits-clear-lowest : (w m base tz : ℕ)
+    → TrailingZeros 64 m tz
+    → ¬ (m ≡ 0)
+    → tz < w
+    → set_bits w m base ≡ (base + tz) ∷ set_bits w (bit_and m (m - 1)) base
+set_bits-clear-lowest w m base tz zeros nonzero lt =
+    set_bits_from-clear-lowest w m 0 base tz zeros nonzero omega (omega only lt)
+
+count_ones-le-width : (w n : ℕ) → count_ones w n ≤ w
+count_ones-le-width zero _ = omega
+count_ones-le-width (suc w) n =
+    let ih = count_ones-le-width w n in
+    grind_qf only (ih)
+
+count_ones-clear-lowest : (w m tz : ℕ)
+    → TrailingZeros 64 m tz
+    → ¬ (m ≡ 0)
+    → tz < w
+    → count_ones w (bit_and m (m - 1)) + 1 ≡ count_ones w m
+count_ones-clear-lowest zero m tz _ _ lt = absurd (omega only lt)
+count_ones-clear-lowest (suc w) m tz zeros nonzero lt =
+    let b_clear = test_bit-clear-lowest m tz w zeros nonzero in
+    let b_def_m = test_bit_def m w in
+    let b_def_c = test_bit_def (bit_and m (m - 1)) w in
+    elim (dec_lt tz w) [
+      | yes wgt ↦
+          let same : bit_and m (m - 1) / 2 ^ w % 2 ≡ m / 2 ^ w % 2 =
+              grind_qf (b_def_m, b_def_c, b_clear, wgt) in
+          let ih = count_ones-clear-lowest w m tz zeros nonzero wgt in
+          omega (same, ih)
+      | no nwgt ↦
+          let eq : w ≡ tz = omega only (lt, nwgt) in
+          let m1 : m / 2 ^ w % 2 ≡ 1 = grind_qf (eq, zeros.below_one, b_def_m) in
+          let c0 : bit_and m (m - 1) / 2 ^ w % 2 ≡ 0 = grind_qf (b_def_c, b_clear, eq) in
+          let tail_eq : count_ones w (bit_and m (m - 1)) ≡ count_ones w m =
+              count_ones-ext w (bit_and m (m - 1)) m
+                (λ j jlt.
+                  let b_j = test_bit-clear-lowest m tz j zeros nonzero in
+                  grind_qf (test_bit_def m j, test_bit_def (bit_and m (m - 1)) j, b_j, eq, jlt)) in
+          omega (m1, c0, tail_eq)
+    ]
+  where
+    count_ones-ext : (w' a b : ℕ)
+        → ((j : ℕ) → j < w' → a / 2 ^ j % 2 ≡ b / 2 ^ j % 2)
+        → count_ones w' a ≡ count_ones w' b
+    count_ones-ext zero _ _ _ = refl
+    count_ones-ext (suc w') a b heq =
+        let head = heq w' omega in
+        let ih = count_ones-ext w' a b (λ j jlt. heq j (omega only jlt)) in
+        omega (head, ih)
+
+drop-between : {A : Type 0} (xs : List A) (s k w : ℕ)
+    → between (drop s xs) k (k + w) ≡ between xs (s + k) (s + k + w)
+unfolding between
+drop-between xs zero k w =
+    let hk : k ≡ 0 + k = omega in
+    ap (λ n. drop n (take (n + w) xs)) hk
+drop-between [] (suc s) k w =
+    ap (drop k) (take-nil (k + w)) ∙ drop-nil k
+    ∙ sym (ap (drop (suc s + k)) (take-nil (suc s + k + w)) ∙ drop-nil (suc s + k))
+drop-between (x ∷ rest) (suc s) k w =
+    let ih = drop-between rest s k w in
+    let h1 : suc s + k ≡ suc (s + k) = omega in
+    let h2 : suc s + k + w ≡ suc (s + k + w) = omega in
+    ih
+    ∙ ap (λ n. drop n (take (suc (s + k + w)) (x ∷ rest))) (sym h1)
+    ∙ ap (λ m. drop (suc s + k) (take m (x ∷ rest))) (sym h2)
+
+get_elem?-drop : {A : Type 0} (xs : List A) (s i : ℕ)
+    → s ≤ i
+    → get_elem? (drop s xs) (i - s) ≡ get_elem? xs i
+get_elem?-drop xs zero i _ = ap (get_elem? xs) (sub-zero i)
+get_elem?-drop [] (suc s) i _ = refl
+get_elem?-drop (x ∷ rest) (suc s) zero h = absurd (omega only h)
+get_elem?-drop (x ∷ rest) (suc s) (suc i) h =
+    ap (get_elem? (drop s rest)) (suc-sub-suc i s) ∙ get_elem?-drop rest s i (omega only h)
+
+-- Lemma proving `m / 2 ^ tz % 2 ≡ 1` implies `tz < 32` when `m < 2 ^ 32`.
+lt-32-of-bit-set : (m tz : ℕ) → m < 2 ^ 32 → m / 2 ^ tz % 2 ≡ 1 → tz < 32
+lt-32-of-bit-set m tz lt one =
+    elim (dec_lt tz 32) [
+      | yes t ↦ t
+      | no nlt ↦
+          let p : 2 ^ 32 ≤ 2 ^ tz = two-pow-le-two-pow 32 tz (omega only nlt) in
+          let dz : m / 2 ^ tz ≡ 0 = div-eq_of_lt (omega only (lt, p)) in
+          absurd (grind_qf only (one, dz))
+    ]
+
+set_bits_from-shift : (w m k base : ℕ)
+    → set_bits_from w (m / 2) k (suc base) ≡ set_bits_from w m (suc k) base
+set_bits_from-shift zero _ _ _ = refl
+set_bits_from-shift (suc w) m k base =
+    let d : m / 2 / 2 ^ k ≡ m / 2 ^ suc k = div-div-eq-div-mul m 2 (2 ^ k) ∙ ap (λ x. m / x) (sym (pow-succ' 2 k)) in
+    let idx : suc base + k ≡ base + suc k = omega in
+    let ih = set_bits_from-shift w m (suc k) base in
+    grind_qf (d, idx, ih)
+
+set_bits-eq-nl_offsets : (bs : List ℕ) (w base : ℕ)
+    → length bs ≡ w
+    → set_bits w (bitmask (zip_with eqb bs (replicate w 10))) base ≡ nl_offsets bs base
+unfolding replicate zip_with
+set_bits-eq-nl_offsets [] zero _ _ = refl
+set_bits-eq-nl_offsets [] (suc w) _ h = absurd (omega only h)
+set_bits-eq-nl_offsets (b ∷ rest) zero _ h = absurd (omega only h)
+set_bits-eq-nl_offsets (b ∷ rest) (suc w) base h =
+    let m = bitmask (eqb b 10 ∷ zip_with eqb rest (replicate w 10)) in
+    let tail_m = bitmask (zip_with eqb rest (replicate w 10)) in
+    let div2 : m / 2 ≡ tail_m = grind_qf in
+    let mod2 : m % 2 ≡ cond (eqb b 10) 1 0 = grind_qf in
+    let shift = set_bits_from-shift w m 0 base in
+    let ih = set_bits-eq-nl_offsets rest w (suc base) (omega only h) in
+    let tail_eq : set_bits_from w m 1 base ≡ nl_offsets rest (suc base) =
+        sym shift ∙ ap (λ x. set_bits_from w x 0 (suc base)) div2 ∙ ih in
+    grind_qf (mod2, tail_eq)
+
+-- ---- `slices_eq` ----
+
+pub slices_eq-loop-i-preserved {𝓁} : slices_eq-loop-i-preserved-goal {𝓁}
+slices_eq-loop-i-preserved known =
+    let step-a = take-append-one known.args.a.now known.loop-i.i known.element-a.value known.element-a.is in
+    let step-b = take-append-one known.args.b.now known.loop-i.i known.element-b.value known.element-b.is in
+    ( omega
+    , known.loop-i.invariant.1
+    , grind (step-a, step-b, known.loop-i.invariant.2, known.if-a-b.is, known.i.is)
+    )
+
+pub slices_eq-returns {𝓁} : slices_eq-returns-goal {𝓁}
+slices_eq-returns known =
+    let eq-len = known.loop-i.invariant.1 in
+    let eq-take = known.loop-i.invariant.2 in
+    let ta = take-of-ge known.args.a.now known.loop-i.i (omega only (known.loop-i-test.is, known.len-3.ensures.value)) in
+    let tb = take-of-ge known.args.b.now known.loop-i.i (omega only (eq-len, known.loop-i-test.is, known.len-3.ensures.value)) in
+    ( λ _. sym ta ∙ eq-take ∙ tb
+    , λ _. refl
+    )
+
+-- ---- `utf8_floor_bytes` ----
+
+pub utf8_floor_bytes-loop-i-preserved {𝓁} : utf8_floor_bytes-loop-i-preserved-goal {𝓁}
+utf8_floor_bytes-loop-i-preserved known =
+    let elem = get_elem?-eq-get_or-val known.args.buf.now known.loop-i.i known.element-buf.value known.element-buf.is in
+    ( omega
+    , omega
+    , λ k gt le.
+        elim (dec_lt known.loop-i.i k) [
+          | yes lt ↦ known.loop-i.invariant.2 k lt le
+          | no nlt ↦
+              let eq : k ≡ known.loop-i.i = omega only (gt, nlt, known.i.is) in
+              grind (integers, elem, eq, known.ranges-buf.value, known.cast_signed.ensures.value, known.if-cast_signed-lt.is)
+        ]
+    )
+
+pub utf8_floor_bytes-returns-clause-lead {𝓁} : utf8_floor_bytes-returns-clause-lead-goal {𝓁}
+utf8_floor_bytes-returns-clause-lead known pos _ is_cont =
+    elim known.not-then-i-gt0.branch [
+      | inl le0 ↦ absurd (omega only (pos, le0))
+      | inr h ↦
+          let elem = get_elem?-eq-get_or-val known.args.buf.now known.loop-i.i h.element-buf.value h.element-buf.is in
+          absurd (grind (integers, elem, h.ranges-buf.value, h.cast_signed.ensures.value, h.if-cast_signed-lt.is, is_cont))
+    ]
+
+-- ---- `count_newlines` ----
+
+pub count_newlines-loop-i-preserved {𝓁} : count_newlines-loop-i-preserved-goal {𝓁}
+count_newlines-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let buf = known.args.buf.now in
+    let chunk_def : known.from_slice-chunk.result ≡ between buf i (i + 32) =
+        known.from_slice-chunk.ensures.value
+        ∙ ap (take 32) known.index.ensures.value
+        ∙ take-of-ge (between buf i (i + 32)) 32
+            (omega only (length-drop i (take (i + 32) buf), length-take_of_le (i + 32) buf (omega only (known.len-len.ensures.value, known.loop-i-test.is)))) in
+    let len_chunk : length known.from_slice-chunk.result ≡ 32 =
+        known.from_slice-chunk.range-length in
+    let ones_eq : known.count_ones.result ≡ count_nl (between buf i (i + 32)) =
+        known.count_ones.ensures.value.0
+        ∙ ap (count_ones 32) (known.to_bitmask-mask.ensures.bits ∙ ap bitmask known.simd_eq.ensures.value ∙ ap (λ x. bitmask (zip_with eqb known.from_slice-chunk.result x)) known.splat-nl.ensures.value)
+        ∙ count_ones-eq-count_nl known.from_slice-chunk.result 32 len_chunk
+        ∙ ap count_nl chunk_def in
+    let step : take (i + 32) buf ≡ take i buf ++ between buf i (i + 32) =
+        take-add-between buf i 32 in
+    let cnt_step : count_nl (take (i + 32) buf) ≡ count_nl (take i buf) + count_nl (between buf i (i + 32)) =
+        ap count_nl step ∙ count_nl-append (take i buf) (between buf i (i + 32)) in
+    ( omega
+    , omega
+    , grind (known.count.is, known.i.is, known.loop-i.invariant.2, ones_eq, cnt_step)
+    )
+
+pub count_newlines-loop-i-2-preserved {𝓁} : count_newlines-loop-i-2-preserved-goal {𝓁}
+count_newlines-loop-i-2-preserved known =
+    let i = known.loop-i-2.i in
+    let buf = known.args.buf.now in
+    let step = take-append-one buf i known.element-buf.value known.element-buf.is in
+    let cnt_step = ap count_nl step ∙ count_nl-append (take i buf) [ known.element-buf.value ] in
+    elim known.if-buf-eq10.branch [
+      | inl t ↦ ( omega, omega, grind (known.i.is, known.loop-i-2.invariant.2, cnt_step, t.count-is, t.count.is, t.if-buf-eq10.is) )
+      | inr f ↦ ( omega, omega, grind (known.i.is, known.loop-i-2.invariant.2, cnt_step, f.count-is, f.if-buf-eq10.is) )
+    ]
+
+pub count_newlines-returns {𝓁} : count_newlines-returns-goal {𝓁}
+count_newlines-returns known =
+    let full = take-of-ge known.args.buf.now known.loop-i-2.i (omega only (known.loop-i-2-test.is, known.len-len.ensures.value)) in
+    known.loop-i-2.invariant.2 ∙ ap count_nl full
+
+-- ---- `newline_offsets` ----
+
+pub newline_offsets-loop-mask-init {𝓁} : newline_offsets-loop-mask-init-goal {𝓁}
+newline_offsets-loop-mask-init known =
+    let i = known.loop-i.i in
+    let buf = known.args.buf.now in
+    let chunk_def : known.from_slice-chunk.result ≡ between buf i (i + 32) =
+        known.from_slice-chunk.ensures.value
+        ∙ ap (take 32) known.index.ensures.value
+        ∙ take-of-ge (between buf i (i + 32)) 32
+            (omega only (length-drop i (take (i + 32) buf), length-take_of_le (i + 32) buf (omega only (known.len-len.ensures.value, known.loop-i-test.is)))) in
+    let len_chunk : length known.from_slice-chunk.result ≡ 32 =
+        known.from_slice-chunk.range-length in
+    let mask_eq : known.to_bitmask-mask.result ≡ bitmask (zip_with eqb known.from_slice-chunk.result (replicate 32 10)) =
+        known.to_bitmask-mask.ensures.bits ∙ ap bitmask known.simd_eq.ensures.value ∙ ap (λ x. bitmask (zip_with eqb known.from_slice-chunk.result x)) known.splat-nl.ensures.value in
+    let bits_eq : set_bits 32 known.to_bitmask-mask.result i ≡ nl_offsets (between buf i (i + 32)) i =
+        ap (λ m. set_bits 32 m i) mask_eq
+        ∙ set_bits-eq-nl_offsets known.from_slice-chunk.result 32 i len_chunk
+        ∙ ap (λ xs. nl_offsets xs i) chunk_def in
+    let step : take (i + 32) buf ≡ take i buf ++ between buf i (i + 32) =
+        take-add-between buf i 32 in
+    let off_step : nl_offsets (take (i + 32) buf) 0 ≡ nl_offsets (take i buf) 0 ++ nl_offsets (between buf i (i + 32)) i =
+        ap (λ xs. nl_offsets xs 0) step
+        ∙ nl_offsets-append (take i buf) (between buf i (i + 32)) 0
+        ∙ ap (λ n. nl_offsets (take i buf) 0 ++ nl_offsets (between buf i (i + 32)) n)
+            (ap (λ x. 0 + x) (length-take_of_le i buf (omega only (known.loop-i.invariant.0, known.len-len.ensures.value))) ∙ omega) in
+    ( known.loop-i-test.is
+    , known.to_bitmask-mask.ensures.fits
+    , grind (known.loop-i.invariant.1, bits_eq, off_step)
+    )
+
+pub newline_offsets-loop-mask-preserved {𝓁} : newline_offsets-loop-mask-preserved-goal {𝓁}
+newline_offsets-loop-mask-preserved known =
+    let m = known.loop-mask.mask in
+    let tz = known.trailing_zeros.result in
+    let mpos : 0 < m = omega only known.loop-mask-test.is in
+    let tz_spec = known.trailing_zeros.ensures.value.below_one mpos in
+    let tz_lt : tz < 32 = lt-32-of-bit-set m tz known.loop-mask.invariant.1 tz_spec.1 in
+    let pop = set_bits-clear-lowest 32 m known.loop-i.i tz known.trailing_zeros.ensures.value known.loop-mask-test.is tz_lt in
+    let lt_m : bit_and m (m - 1) < 2 ^ 32 =
+        omega only (bit_and-le_left m (m - 1), known.loop-mask.invariant.1) in
+    ( known.loop-mask.invariant.0
+    , grind only (known.mask.is, lt_m)
+    , grind (known.loop-mask.invariant.2, pop, known.push.ensures.value, known.bit.is, known.mask.is, append_assoc)
+    )
+
+pub newline_offsets-loop-i-2-preserved {𝓁} : newline_offsets-loop-i-2-preserved-goal {𝓁}
+newline_offsets-loop-i-2-preserved known =
+    let i = known.loop-i-2.i in
+    let buf = known.args.buf.now in
+    let step = take-append-one buf i known.element-buf.value known.element-buf.is in
+    let len_pref = length-take_of_le i buf (omega only (known.loop-i-2.invariant.0, known.len-len.ensures.value)) in
+    let off_step : nl_offsets (take (suc i) buf) 0 ≡ nl_offsets (take i buf) 0 ++ nl_offsets [ known.element-buf.value ] i =
+        ap (λ xs. nl_offsets xs 0) step
+        ∙ nl_offsets-append (take i buf) [ known.element-buf.value ] 0
+        ∙ ap (λ n. nl_offsets (take i buf) 0 ++ nl_offsets [ known.element-buf.value ] n) (ap (λ x. 0 + x) len_pref ∙ omega) in
+    elim known.if-buf-eq10.branch [
+      | inl t ↦ ( omega, grind (known.i.is, known.loop-i-2.invariant.1, off_step, t.push-then-buf-eq10.ensures.value, t.out-is, t.if-buf-eq10.is) )
+      | inr f ↦ ( omega, grind (known.i.is, known.loop-i-2.invariant.1, off_step, f.out-is, f.if-buf-eq10.is, append-nil) )
+    ]
+
+pub newline_offsets-returns {𝓁} : newline_offsets-returns-goal {𝓁}
+newline_offsets-returns known =
+    let full = take-of-ge known.args.buf.now known.loop-i-2.i (omega only (known.loop-i-2-test.is, known.len-len.ensures.value)) in
+    known.loop-i-2.invariant.1 ∙ ap (λ xs. nl_offsets xs 0) full
+
+-- ---- `newline_offsets_chunked` ----
+
+pub newline_offsets_chunked-loop-mask-init {𝓁} : newline_offsets_chunked-loop-mask-init-goal {𝓁}
+newline_offsets_chunked-loop-mask-init known =
+    let s = min known.args.start known.len-len.result in
+    let i = known.loop-i.i in
+    let buf = known.args.buf.now in
+    let chunk_def : known.from_slice-chunk.result ≡ between buf i (i + 32) =
+        known.from_slice-chunk.ensures.value
+        ∙ ap (take 32) known.index.ensures.value
+        ∙ take-of-ge (between buf i (i + 32)) 32
+            (omega only (length-drop i (take (i + 32) buf), length-take_of_le (i + 32) buf (omega only (known.len-len.ensures.value, known.if-i-len.is)))) in
+    let len_chunk : length known.from_slice-chunk.result ≡ 32 =
+        known.from_slice-chunk.range-length in
+    let mask_eq : known.to_bitmask-mask.result ≡ bitmask (zip_with eqb known.from_slice-chunk.result (replicate 32 10)) =
+        known.to_bitmask-mask.ensures.bits ∙ ap bitmask known.simd_eq.ensures.value ∙ ap (λ x. bitmask (zip_with eqb known.from_slice-chunk.result x)) known.splat-nl.ensures.value in
+    let bits_eq : set_bits 32 known.to_bitmask-mask.result i ≡ nl_offsets (between buf i (i + 32)) i =
+        ap (λ m. set_bits 32 m i) mask_eq
+        ∙ set_bits-eq-nl_offsets known.from_slice-chunk.result 32 i len_chunk
+        ∙ ap (λ xs. nl_offsets xs i) chunk_def in
+    let h_si : s + (i - s) ≡ i = omega only known.loop-i.invariant.0 in
+    let b_eq : between (drop s buf) (i - s) ((i - s) + 32) ≡ between buf i (i + 32) =
+        drop-between buf s (i - s) 32 ∙ ap (λ x. between buf x (x + 32)) h_si in
+    let h_add : i + 32 - s ≡ (i - s) + 32 = omega only known.loop-i.invariant.0 in
+    let step : take (i + 32 - s) (drop s buf) ≡ take (i - s) (drop s buf) ++ between buf i (i + 32) =
+        ap (λ k. take k (drop s buf)) h_add
+        ∙ take-add-between (drop s buf) (i - s) 32
+        ∙ ap (λ tail. take (i - s) (drop s buf) ++ tail) b_eq in
+    let len_pref : length (take (i - s) (drop s buf)) ≡ i - s =
+        length-take_of_le (i - s) (drop s buf) (omega only (length-drop s buf, known.len-len.ensures.value, known.if-i-len.is, known.loop-i.invariant.0)) in
+    let off_step : nl_offsets (take (i + 32 - s) (drop s buf)) s
+                 ≡ nl_offsets (take (i - s) (drop s buf)) s ++ nl_offsets (between buf i (i + 32)) i =
+        ap (λ xs. nl_offsets xs s) step
+        ∙ nl_offsets-append (take (i - s) (drop s buf)) (between buf i (i + 32)) s
+        ∙ ap (λ n. nl_offsets (take (i - s) (drop s buf)) s ++ nl_offsets (between buf i (i + 32)) n)
+            (ap (λ x. s + x) len_pref ∙ h_si) in
+    let cap_ok : known.loop-i.n + count_ones 32 known.to_bitmask-mask.result ≤ known.len-cap.result =
+        omega only (known.if-n-cap.is, count_ones-le-width 32 known.to_bitmask-mask.result) in
+    ( known.loop-i.invariant.0
+    , known.if-i-len.is
+    , cap_ok
+    , known.to_bitmask-mask.ensures.fits
+    , ap (λ xs. xs ++ set_bits 32 known.to_bitmask-mask.result i) known.loop-i.invariant.3
+      ∙ ap (λ tail. nl_offsets (take (i - s) (drop s buf)) s ++ tail) bits_eq
+      ∙ sym off_step
+    )
+
+step-cap : (n n' c c' cap : ℕ) → n + c ≤ cap → c' + 1 ≡ c → n' ≡ n + 1 → n' + c' ≤ cap
+step-cap _ _ _ _ _ h1 h2 h3 = omega only (h1, h2, h3)
+
+push-pop-eq : {A : Type 0} (p1 p2 s1 s2 tgt : List A) (x : A)
+    → p1 ++ s1 ≡ tgt → s1 ≡ x ∷ s2 → p2 ≡ p1 ++ [ x ] → p2 ++ s2 ≡ tgt
+push-pop-eq p1 p2 s1 s2 tgt x h1 h2 h3 =
+    ap (λ p. p ++ s2) h3 ∙ append_assoc p1 [ x ] s2 ∙ ap (λ s. p1 ++ s) (sym h2) ∙ h1
+
+pub newline_offsets_chunked-loop-mask-preserved {𝓁} : newline_offsets_chunked-loop-mask-preserved-goal {𝓁}
+newline_offsets_chunked-loop-mask-preserved known =
+    let m = known.loop-mask.mask in
+    let tz = known.trailing_zeros.result in
+    let mpos : 0 < m = omega only known.loop-mask-test.is in
+    let tz_spec = known.trailing_zeros.ensures.value.below_one mpos in
+    let tz_lt : tz < 32 = lt-32-of-bit-set m tz known.loop-mask.invariant.3 tz_spec.1 in
+    let pop = set_bits-clear-lowest 32 m known.loop-i.i tz known.trailing_zeros.ensures.value known.loop-mask-test.is tz_lt in
+    let cnt_pop = count_ones-clear-lowest 32 m tz known.trailing_zeros.ensures.value known.loop-mask-test.is tz_lt in
+    let n_lt_cap : known.loop-mask.n < known.len-cap.result =
+        omega only (known.loop-mask.invariant.2, cnt_pop) in
+    let push_eq = take-set-push known.loop-mask.out known.loop-mask.n (known.loop-i.i + known.bit.result) (omega only (n_lt_cap, known.len-cap.ensures.value, known.loop-mask.out-keeps_length, known.loop-i.out-keeps_length)) in
+    let cap_next : known.n.result + count_ones 32 known.mask.result ≤ known.len-cap.result =
+        step-cap known.loop-mask.n known.n.result (count_ones 32 m) (count_ones 32 known.mask.result) known.len-cap.result
+          known.loop-mask.invariant.2
+          (ap (λ x. count_ones 32 x + 1) known.mask.is ∙ cnt_pop)
+          known.n.is in
+    let pop' : set_bits 32 m known.loop-i.i ≡ (known.loop-i.i + known.bit.result) ∷ set_bits 32 known.mask.result known.loop-i.i =
+        pop ∙ (λ j. (known.loop-i.i + sym known.bit.is j) ∷ set_bits 32 (sym known.mask.is j) known.loop-i.i) in
+    let n_suc : known.n.result ≡ suc known.loop-mask.n = omega only known.n.is in
+    ( known.loop-mask.invariant.0
+    , known.loop-mask.invariant.1
+    , cap_next
+    , omega only (known.loop-mask.invariant.3, bit_and-le_left m (m - 1), known.mask.is)
+    , push-pop-eq
+        (take known.loop-mask.n known.loop-mask.out)
+        (take known.n.result (set known.loop-mask.out known.loop-mask.n (known.loop-i.i + known.bit.result)))
+        (set_bits 32 m known.loop-i.i)
+        (set_bits 32 known.mask.result known.loop-i.i)
+        (nl_offsets (take (known.loop-i.i + 32 - min known.args.start known.len-len.result) (drop (min known.args.start known.len-len.result) known.args.buf.now)) (min known.args.start known.len-len.result))
+        (known.loop-i.i + known.bit.result)
+        known.loop-mask.invariant.4
+        pop'
+        (ap (λ k. take k (set known.loop-mask.out known.loop-mask.n (known.loop-i.i + known.bit.result))) n_suc ∙ push_eq)
+    )
+
+pub newline_offsets_chunked-loop-i-preserved {𝓁} : newline_offsets_chunked-loop-i-preserved-goal {𝓁}
+newline_offsets_chunked-loop-i-preserved known =
+    ( omega only (known.loop-mask.invariant.0, known.i.is)
+    , omega only (known.loop-mask.invariant.1, known.i.is)
+    , omega only known.loop-mask.invariant.2
+    , grind only (known.loop-mask.invariant.4, known.loop-mask-test.is, known.i.is, append-nil)
+    )
+
+pub newline_offsets_chunked-loop-i-2-preserved {𝓁} : newline_offsets_chunked-loop-i-2-preserved-goal {𝓁}
+newline_offsets_chunked-loop-i-2-preserved known =
+    let s = min known.args.start known.len-len.result in
+    let i = known.loop-i-2.i in
+    let buf = known.args.buf.now in
+    let elem_drop = get_elem?-drop buf s i known.loop-i-2.invariant.0 ∙ known.element-buf.is in
+    let step = take-append-one (drop s buf) (i - s) known.element-buf.value elem_drop in
+    let len_pref = length-take_of_le (i - s) (drop s buf) (omega only (length-drop s buf, known.len-len.ensures.value, known.if-i-len-2.is, known.loop-i-2.invariant.0)) in
+    let s_eq : s + (i - s) ≡ i = omega only known.loop-i-2.invariant.0 in
+    let i_suc : known.i.result - s ≡ suc (i - s) = omega only (known.i.is, known.loop-i-2.invariant.0) in
+    let off_step : nl_offsets (take (known.i.result - s) (drop s buf)) s
+                 ≡ nl_offsets (take (i - s) (drop s buf)) s ++ nl_offsets [ known.element-buf.value ] i =
+        ap (λ k. nl_offsets (take k (drop s buf)) s) i_suc
+        ∙ ap (λ xs. nl_offsets xs s) step
+        ∙ nl_offsets-append (take (i - s) (drop s buf)) [ known.element-buf.value ] s
+        ∙ ap (λ n. nl_offsets (take (i - s) (drop s buf)) s ++ nl_offsets [ known.element-buf.value ] n)
+            (ap (λ x. s + x) len_pref ∙ s_eq) in
+    elim known.if-buf-eq10.branch [
+      | inl t ↦
+          let push_eq = take-set-push known.loop-i-2.out known.loop-i-2.n i (omega only (known.if-n-cap-then-i-len.is, known.len-cap.ensures.value, known.loop-i-2.out-keeps_length, known.loop-i.out-keeps_length)) in
+          ( omega, omega, omega, grind only (known.loop-i-2.invariant.3, off_step, push_eq, t.out-is, t.n-is, t.n.is, t.if-buf-eq10.is) )
+      | inr f ↦
+          ( omega, omega, omega, grind only (known.loop-i-2.invariant.3, off_step, f.out-is, f.n-is, f.if-buf-eq10.is, append-nil) )
+    ]
+
+-- ---- `sse_event_end` ----
+
+-- Helper: if bitmask-or of `\n` and `\r` is 0, no lane `< 32` is `\n` or `\r`.
+bitmask-or-zero-none : (chunk : List ℕ) (k : ℕ)
+    → length chunk ≡ 32
+    → k < 32
+    → bit_or (bitmask (zip_with eqb chunk (replicate 32 10)))
+             (bitmask (zip_with eqb chunk (replicate 32 13))) ≡ 0
+    → is_nl_or_cr (get_or chunk k 0) ≡ false
+bitmask-or-zero-none chunk k len_c klt is_zero =
+    let m10 = zip_with eqb chunk (replicate 32 10) in
+    let m13 = zip_with eqb chunk (replicate 32 13) in
+    let t_or : test_bit (bit_or (bitmask m10) (bitmask m13)) k ≡ false =
+        ap (λ x. test_bit x k) is_zero ∙ zero-test_bit k in
+    let t_split : test_bit (bit_or (bitmask m10) (bitmask m13)) k
+                ≡ (get_or m10 k false || get_or m13 k false) =
+        test_bit-bit_or (bitmask m10) (bitmask m13) k
+        ∙ (λ j. (test_bit-bitmask m10 k j) || (test_bit-bitmask m13 k j)) in
+    let g10 : get_or m10 k false ≡ eqb (get_or chunk k 0) 10 =
+        get_or-zip_with eqb chunk (replicate 32 10) k 0 0 false (omega only (len_c, klt)) (omega only (length-replicate {A = ℕ} 32 10, klt))
+        ∙ ap (eqb (get_or chunk k 0)) (get_or-replicate 10 0 32 klt) in
+    let g13 : get_or m13 k false ≡ eqb (get_or chunk k 0) 13 =
+        get_or-zip_with eqb chunk (replicate 32 13) k 0 0 false (omega only (len_c, klt)) (omega only (length-replicate {A = ℕ} 32 13, klt))
+        ∙ ap (eqb (get_or chunk k 0)) (get_or-replicate 13 0 32 klt) in
+    grind_qf only (t_or, t_split, g10, g13)
+
+pub sse_event_end-loop-i-2-preserved {𝓁} : sse_event_end-loop-i-2-preserved-goal {𝓁}
+sse_event_end-loop-i-2-preserved known =
+    let i = known.loop-i-2.i in
+    let buf = known.args.buf.now in
+    let chunk = known.from_slice-chunk.result in
+    let chunk_def : chunk ≡ between buf i (i + 32) =
+        known.from_slice-chunk.ensures.value
+        ∙ ap (take 32) known.index.ensures.value
+        ∙ take-of-ge (between buf i (i + 32)) 32
+            (omega only (length-drop i (take (i + 32) buf), length-take_of_le (i + 32) buf (omega only (known.len-len.ensures.value, known.loop-i-2-test.is)))) in
+    let m10 = bitmask (zip_with eqb chunk (replicate 32 10)) in
+    let m13 = bitmask (zip_with eqb chunk (replicate 32 13)) in
+    let or_eq : known.m.result ≡ bit_or m10 m13 =
+        known.m.is
+        ∙ (λ j. bit_or
+            ((known.to_bitmask.ensures.bits ∙ ap bitmask known.simd_eq.ensures.value ∙ ap (λ x. bitmask (zip_with eqb chunk x)) known.splat-nl.ensures.value) j)
+            ((known.to_bitmask-2.ensures.bits ∙ ap bitmask known.simd_eq-2.ensures.value ∙ ap (λ x. bitmask (zip_with eqb chunk x)) known.splat-cr.ensures.value) j)) in
+    let m_zero : bit_or m10 m13 ≡ 0 = sym or_eq ∙ known.if-m-ne0.is in
+    ( omega only (known.loop-i-2.invariant.0, known.i.is)
+    , omega only (known.loop-i-2-test.is, known.i.is)
+    , λ k ge lt.
+        elim (dec_lt k i) [
+          | yes klt ↦ known.loop-i-2.invariant.2 k ge klt
+          | no nklt ↦
+              let off_lt : k - i < 32 = omega only (nklt, lt, known.i.is) in
+              let g_eq : get_or chunk (k - i) 0 ≡ get_or buf k 0 =
+                  ap (λ xs. get_or xs (k - i) 0) chunk_def
+                  ∙ get_or-drop i (take (i + 32) buf) (k - i) 0
+                  ∙ ap (λ x. get_or (take (i + 32) buf) x 0) (omega only (nklt))
+                  ∙ get_or-take (i + 32) buf k 0 (omega only (lt, known.i.is)) in
+              ap is_nl_or_cr (sym g_eq) ∙ bitmask-or-zero-none chunk (k - i) known.from_slice-chunk.range-length off_lt m_zero
+        ]
+    )
+
+pub sse_event_end-loop-i-then-i-len-preserved {𝓁} : sse_event_end-loop-i-then-i-len-preserved-goal {𝓁}
+sse_event_end-loop-i-then-i-len-preserved known =
+    let elem = get_elem?-eq-get_or-val known.args.buf.now known.loop-i-then-i-len.i known.element-buf.value known.element-buf.is in
+    ( omega only (known.loop-i-then-i-len.invariant.0, known.i.is)
+    , omega only (known.if-i-len-then-i-len.is, known.i.is)
+    , λ k ge lt.
+        elim (dec_lt k known.loop-i-then-i-len.i) [
+          | yes klt ↦ known.loop-i-then-i-len.invariant.2 k ge klt
+          | no nklt ↦
+              let eq : k ≡ known.loop-i-then-i-len.i = omega only (lt, nklt, known.i.is) in
+              grind only (eq, elem, known.if-buf-ne10.is, known.if-buf-ne13.is)
+        ]
+    )
+
+sse-at-lf-lf : (buf : List ℕ) (b : ℕ)
+    → get_or buf b 0 ≡ 10 → suc b < length buf → get_or buf (suc b) 0 ≡ 10
+    → IsSseAt buf b (suc (suc b))
+sse-at-lf-lf buf b hb hlen h1 =
+    ( omega
+    , omega only hlen
+    , grind_qf only hb
+    , inl ( grind_qf only hb, inl ( grind_qf only h1, refl ) )
+    )
+
+sse-at-lf-cr : (buf : List ℕ) (b : ℕ)
+    → get_or buf b 0 ≡ 10 → suc (suc b) < length buf → get_or buf (suc b) 0 ≡ 13
+    → IsSseAt buf b (cond (eqb (get_or buf (suc (suc b)) 0) 10) (suc (suc (suc b))) (suc (suc b)))
+sse-at-lf-cr buf b hb hlen h1 =
+    ( grind_qf
+    , grind_qf only hlen
+    , grind_qf only hb
+    , inl ( grind_qf only hb, inr ( grind_qf only h1, hlen, refl ) )
+    )
+
+pub sse_event_end-returns-then-buf-eq10 {𝓁} : sse_event_end-returns-then-buf-eq10-goal {𝓁}
+sse_event_end-returns-then-buf-eq10 known b e eq =
+    let be : (b ≡ known.if-i-len.i) × (e ≡ known.if-first_b-eq13.j + 1) = grind_qf only eq in
+    let b_elem = get_elem?-eq-get_or-val known.args.buf.now known.if-i-len.i known.element-buf.value known.element-buf.is in
+    let j_elem = get_elem?-eq-get_or-val known.args.buf.now known.if-first_b-eq13.j known.element-buf-2.value known.element-buf-2.is in
+    let h_10_or_13 = known.not-then-first_b-ne10.branch in
+    elim known.if-first_b-eq13.branch [
+      | inl cr ↦
+          let e1 = get_elem?-eq-get_or-val known.args.buf.now cr.j.result cr.element-buf-2.value cr.element-buf-2.is in
+          let hcr13 : get_or known.args.buf.now b 0 ≡ 13 = grind_qf only (be.0, b_elem, cr.if-first_b-eq13.is) in
+          let hblen : suc b < length known.args.buf.now = omega only (be.0, cr.j.is, cr.if-j-len.is, known.len-len.ensures.value) in
+          let hafter : cond (eqb (get_or known.args.buf.now (suc b) 0) 10) (suc (suc b)) (suc b) ≡ known.if-first_b-eq13.j =
+              elim cr.if-buf-eq10.branch [
+                | inl t ↦ grind_qf only (be.0, cr.j-is, cr.j.is, e1, t.if-buf-eq10.is, t.j-is, t.j-2.is)
+                | inr f ↦ grind_qf only (be.0, cr.j-is, cr.j.is, e1, f.if-buf-eq10.is, f.j-is)
+              ] in
+          let hjj_lt : known.if-first_b-eq13.j < length known.args.buf.now = omega only (known.if-j-len-2.is, known.len-len.ensures.value) in
+          let hjj_10 : get_or known.args.buf.now known.if-first_b-eq13.j 0 ≡ 10 = grind_qf only (j_elem, known.if-buf-eq10-2.is) in
+          ( grind_qf only (be.0, be.1, hafter)
+          , omega only (be.1, hjj_lt)
+          , grind_qf only hcr13
+          , inr ( grind_qf only hcr13, hblen, ( grind_qf only (hafter, hjj_lt), inl ( grind_qf only (hafter, hjj_10), grind_qf only (be.1, hafter) ) ) )
+          )
+      | inr lf ↦
+          let jb : known.if-first_b-eq13.j ≡ suc b = omega only (be.0, lf.j-is, lf.j.is) in
+          let eb : e ≡ suc (suc b) = omega only (be.1, jb) in
+          let hlen : suc b < length known.args.buf.now = omega only (jb, known.if-j-len-2.is, known.len-len.ensures.value) in
+          let h110 : get_or known.args.buf.now (suc b) 0 ≡ 10 = grind_qf only (jb, j_elem, known.if-buf-eq10-2.is) in
+          let hb10 : get_or known.args.buf.now b 0 ≡ 10 =
+              elim h_10_or_13 [
+                | inl h10 ↦ grind_qf only (be.0, b_elem, h10.if-first_b-ne10.is)
+                | inr h13 ↦ absurd (grind_qf only (lf.if-first_b-eq13.is, h13.if-first_b-ne13.is))
+              ] in
+          ( omega only (be.0, eb)
+          , omega only (eb, hlen)
+          , grind_qf only hb10
+          , inl ( grind_qf only hb10, inl ( grind_qf only h110, eb ) )
+          )
+    ]
+
+pub sse_event_end-returns-then-buf-eq13 {𝓁} : sse_event_end-returns-then-buf-eq13-goal {𝓁}
+sse_event_end-returns-then-buf-eq13 known b e eq =
+    let be : (b ≡ known.if-i-len.i) × (e ≡ known.if-buf-eq10-then-buf-eq13.end) = grind_qf only eq in
+    let b_elem = get_elem?-eq-get_or-val known.args.buf.now known.if-i-len.i known.element-buf.value known.element-buf.is in
+    let j_elem = get_elem?-eq-get_or-val known.args.buf.now known.if-first_b-eq13.j known.element-buf-2.value known.element-buf-2.is in
+    let e_next = get_elem?-eq-get_or-val known.args.buf.now (known.if-first_b-eq13.j + 1) known.element-buf-3.value known.element-buf-3.is in
+    let h_10_or_13 = known.not-then-first_b-ne10.branch in
+    elim known.if-first_b-eq13.branch [
+      | inl cr ↦
+          let e1 = get_elem?-eq-get_or-val known.args.buf.now cr.j.result cr.element-buf-2.value cr.element-buf-2.is in
+          let hcr13 : get_or known.args.buf.now b 0 ≡ 13 = grind_qf only (be.0, b_elem, cr.if-first_b-eq13.is) in
+          let hblen : suc b < length known.args.buf.now = omega only (be.0, cr.j.is, cr.if-j-len.is, known.len-len.ensures.value) in
+          let hafter : cond (eqb (get_or known.args.buf.now (suc b) 0) 10) (suc (suc b)) (suc b) ≡ known.if-first_b-eq13.j =
+              elim cr.if-buf-eq10.branch [
+                | inl t ↦ grind_qf only (be.0, cr.j-is, cr.j.is, e1, t.if-buf-eq10.is, t.j-is, t.j-2.is)
+                | inr f ↦ grind_qf only (be.0, cr.j-is, cr.j.is, e1, f.if-buf-eq10.is, f.j-is)
+              ] in
+          let hjj_lt : known.if-first_b-eq13.j < length known.args.buf.now = omega only (known.if-j-len-2.is, known.len-len.ensures.value) in
+          let hjj_lt2 : suc known.if-first_b-eq13.j < length known.args.buf.now = omega only (known.if-j-len-then-buf-eq13.is, known.len-len.ensures.value) in
+          let hjj_13 : get_or known.args.buf.now known.if-first_b-eq13.j 0 ≡ 13 = grind_qf only (j_elem, known.if-buf-eq13.is) in
+          let eb : e ≡ cond (eqb (get_or known.args.buf.now (suc known.if-first_b-eq13.j) 0) 10) (suc (suc known.if-first_b-eq13.j)) (suc known.if-first_b-eq13.j) =
+              elim known.if-buf-eq10-then-buf-eq13.branch [
+                | inl t ↦ grind_qf only (be.1, e_next, t.if-buf-eq10-then-buf-eq13.is, t.end-is, t.end.is)
+                | inr f ↦ grind_qf only (be.1, e_next, f.if-buf-eq10-then-buf-eq13.is, f.end-is, f.end.is)
+              ] in
+          ( grind_qf only (be.0, hafter, eb)
+          , grind_qf only (eb, hjj_lt2)
+          , grind_qf only hcr13
+          , inr ( grind_qf only hcr13, hblen, ( grind_qf only (hafter, hjj_lt), inr ( grind_qf only (hafter, hjj_13), grind_qf only (hafter, hjj_lt2), grind_qf only (hafter, eb) ) ) )
+          )
+      | inr lf ↦
+          let jb : known.if-first_b-eq13.j ≡ suc b = omega only (be.0, lf.j-is, lf.j.is) in
+          let h113 : get_or known.args.buf.now (suc b) 0 ≡ 13 = grind_qf only (jb, j_elem, known.if-buf-eq13.is) in
+          let hlen2 : suc (suc b) < length known.args.buf.now = omega only (jb, known.if-j-len-then-buf-eq13.is, known.len-len.ensures.value) in
+          let eb : e ≡ cond (eqb (get_or known.args.buf.now (suc (suc b)) 0) 10) (suc (suc (suc b))) (suc (suc b)) =
+              elim known.if-buf-eq10-then-buf-eq13.branch [
+                | inl t ↦ grind_qf only (be.1, jb, e_next, t.if-buf-eq10-then-buf-eq13.is, t.end-is, t.end.is)
+                | inr f ↦ grind_qf only (be.1, jb, e_next, f.if-buf-eq10-then-buf-eq13.is, f.end-is, f.end.is)
+              ] in
+          let hb10 : get_or known.args.buf.now b 0 ≡ 10 =
+              elim h_10_or_13 [
+                | inl h10 ↦ grind_qf only (be.0, b_elem, h10.if-first_b-ne10.is)
+                | inr h13 ↦ absurd (grind_qf only (lf.if-first_b-eq13.is, h13.if-first_b-ne13.is))
+              ] in
+          ( grind_qf only (eb)
+          , grind_qf only (eb, hlen2)
+          , grind_qf only hb10
+          , inl ( grind_qf only hb10, inr ( grind_qf only h113, hlen2, eb ) )
+          )
+    ]
+
+-- ---- `find` ----
+
+between-eq-take-drop : {A : Type 0} (xs : List A) (p n : ℕ)
+    → between xs p (p + n) ≡ take n (drop p xs)
+unfolding between
+between-eq-take-drop xs zero n = ap (λ k. take k xs) omega
+between-eq-take-drop [] (suc p) n =
+    ap (drop (suc p)) (take-nil (suc p + n)) ∙ drop-nil (suc p) ∙ sym (ap (take n) (drop-nil (suc p)) ∙ take-nil n)
+between-eq-take-drop (x ∷ rest) (suc p) n =
+    let s : suc p + n ≡ suc (p + n) = omega in
+    ap (λ m. drop (suc p) (take m (x ∷ rest))) s ∙ between-eq-take-drop rest p n
+
+get_or-eq-of-match : (hay needle : List ℕ) (p k : ℕ)
+    → IsMatchAt hay needle p → k < length needle
+    → get_or hay (p + k) 0 ≡ get_or needle k 0
+get_or-eq-of-match hay needle p k hm klt =
+    let eq : get_or (take (length needle) (drop p hay)) k 0 ≡ get_or needle k 0 = ap (λ xs. get_or xs k 0) hm.1 in
+    sym (get_or-drop p hay k 0) ∙ sym (get_or-take (length needle) (drop p hay) k 0 klt) ∙ eq
+
+not-match-if-first-ne : (hay needle : List ℕ) (p : ℕ)
+    → 0 < length needle
+    → get_or hay p 0 ≢ get_or needle 0 0
+    → ¬ IsMatchAt hay needle p
+not-match-if-first-ne hay needle p npos ne hm =
+    let pz : p ≡ p + 0 = omega in
+    ne (ap (λ n. get_or hay n 0) pz ∙ get_or-eq-of-match hay needle p 0 hm npos)
+
+not-match-if-last-ne : (hay needle : List ℕ) (p : ℕ)
+    → 0 < length needle
+    → get_or hay (p + (length needle - 1)) 0 ≢ get_or needle (length needle - 1) 0
+    → ¬ IsMatchAt hay needle p
+not-match-if-last-ne hay needle p npos ne hm =
+    ne (get_or-eq-of-match hay needle p (length needle - 1) hm (omega only npos))
+
+find-bit-set-of-match : (a b : List ℕ) (first last k : ℕ)
+    → length a ≡ 32 → length b ≡ 32 → k < 32
+    → get_or a k 0 ≡ first → get_or b k 0 ≡ last
+    → eqb (bit_and (bitmask (zip_with eqb a (replicate 32 first)))
+                   (bitmask (zip_with eqb b (replicate 32 last))) / 2 ^ k % 2) 1 ≡ true
+find-bit-set-of-match a b first last k la lb klt ha hb =
+    let ma = zip_with eqb a (replicate 32 first) in
+    let mb = zip_with eqb b (replicate 32 last) in
+    let ga : get_or ma k false ≡ true =
+        get_or-zip_with eqb a (replicate 32 first) k 0 0 false (omega only (la, klt)) (omega only (length-replicate {A = ℕ} 32 first, klt))
+        ∙ ap (eqb (get_or a k 0)) (get_or-replicate first 0 32 klt)
+        ∙ grind_qf only ha in
+    let gb : get_or mb k false ≡ true =
+        get_or-zip_with eqb b (replicate 32 last) k 0 0 false (omega only (lb, klt)) (omega only (length-replicate {A = ℕ} 32 last, klt))
+        ∙ ap (eqb (get_or b k 0)) (get_or-replicate last 0 32 klt)
+        ∙ grind_qf only hb in
+    let t_and : test_bit (bit_and (bitmask ma) (bitmask mb)) k ≡ true =
+        test_bit-bit_and (bitmask ma) (bitmask mb) k
+        ∙ (λ j. (test_bit-bitmask ma k j) && (test_bit-bitmask mb k j))
+        ∙ (λ j. ga j && gb j) in
+    sym (test_bit_def (bit_and (bitmask ma) (bitmask mb)) k) ∙ t_and
+
+pub find-loop-i-init {𝓁} : find-loop-i-init-goal {𝓁}
+find-loop-i-init known =
+    ( omega
+    , omega only (known.limit.is, known.if-nlen-hlen.is)
+    , omega only known.if-nlen-eq0.is
+    , sym (get_elem?-eq-get_or-val known.args.needle.now 0 known.element-needle.value known.element-needle.is)
+    , sym (get_elem?-eq-get_or-val known.args.needle.now (known.len-nlen.result - 1) known.element-needle-2.value (ap (get_elem? known.args.needle.now) (omega only known.len-nlen.ensures.value) ∙ known.element-needle-2.is))
+    , known.splat-vfirst.ensures.value
+    , known.splat-vlast.ensures.value
+    , λ j jlt. absurd (omega only jlt)
+    )
+
+pub find-loop-m-init {𝓁} : find-loop-m-init-goal {𝓁}
+find-loop-m-init known =
+    let i = known.loop-i.i in
+    let nlen = known.len-nlen.result in
+    let hay = known.args.hay.now in
+    let needle = known.args.needle.now in
+    let a = known.from_slice-a.result in
+    let b = known.from_slice-b.result in
+    let a_def : a ≡ between hay i (i + 32) =
+        known.from_slice-a.ensures.value
+        ∙ ap (take 32) known.index.ensures.value
+        ∙ take-of-ge (between hay i (i + 32)) 32
+            (omega only (length-drop i (take (i + 32) hay), length-take_of_le (i + 32) hay (omega only (known.len-hlen.ensures.value, known.loop-i-test.is, known.loop-i.invariant.1, known.loop-i.invariant.2)))) in
+    let b_def : b ≡ between hay (i + nlen - 1) (i + nlen - 1 + 32) =
+        known.from_slice-b.ensures.value
+        ∙ ap (take 32) known.index-2.ensures.value
+        ∙ take-of-ge (between hay (i + nlen - 1) (i + nlen - 1 + 32)) 32
+            (omega only (length-drop (i + nlen - 1) (take (i + nlen - 1 + 32) hay), length-take_of_le (i + nlen - 1 + 32) hay (omega only (known.len-hlen.ensures.value, known.loop-i-test.is, known.loop-i.invariant.1, known.loop-i.invariant.2)))) in
+    let m_eq : known.m.result ≡ bit_and (bitmask (zip_with eqb a (replicate 32 known.element-needle.value))) (bitmask (zip_with eqb b (replicate 32 known.element-needle-2.value))) =
+        known.m.is
+        ∙ (λ j. bit_and
+            ((known.to_bitmask.ensures.bits ∙ ap bitmask known.simd_eq.ensures.value ∙ ap (λ x. bitmask (zip_with eqb a x)) known.loop-i.invariant.5) j)
+            ((known.to_bitmask-2.ensures.bits ∙ ap bitmask known.simd_eq-2.ensures.value ∙ ap (λ x. bitmask (zip_with eqb b x)) known.loop-i.invariant.6) j)) in
+    ( known.loop-i-test.is
+    , known.loop-i.invariant.1
+    , known.loop-i.invariant.2
+    , known.loop-i.invariant.3
+    , known.loop-i.invariant.4
+    , omega only (bit_and-le_left known.to_bitmask.result known.to_bitmask-2.result, known.to_bitmask.ensures.fits, known.m.is)
+    , known.loop-i.invariant.7
+    , λ k klt hm.
+        let ha : get_or a k 0 ≡ known.element-needle.value =
+            let ikz : i + k ≡ i + k + 0 = omega in
+            ap (λ xs. get_or xs k 0) a_def
+            ∙ get_or-drop i (take (i + 32) hay) k 0
+            ∙ get_or-take (i + 32) hay (i + k) 0 (omega only klt)
+            ∙ ap (λ n. get_or hay n 0) ikz
+            ∙ get_or-eq-of-match hay needle (i + k) 0 hm (omega only (known.loop-i.invariant.2, known.len-nlen.ensures.value))
+            ∙ sym known.loop-i.invariant.3 in
+        let hb : get_or b k 0 ≡ known.element-needle-2.value =
+            ap (λ xs. get_or xs k 0) b_def
+            ∙ get_or-drop (i + nlen - 1) (take (i + nlen - 1 + 32) hay) k 0
+            ∙ get_or-take (i + nlen - 1 + 32) hay (i + nlen - 1 + k) 0 (omega only klt)
+            ∙ ap (λ x. get_or hay x 0) (omega only known.loop-i.invariant.2)
+            ∙ get_or-eq-of-match hay needle (i + k) (nlen - 1) hm (omega only (known.loop-i.invariant.2, known.len-nlen.ensures.value))
+            ∙ sym known.loop-i.invariant.4 in
+        ap (λ x. eqb (x / 2 ^ k % 2) 1) m_eq
+        ∙ find-bit-set-of-match a b known.element-needle.value known.element-needle-2.value k known.from_slice-a.range-length known.from_slice-b.range-length klt ha hb
+    )
+
+pub find-returns-then-slices_eq-clause-hit {𝓁} : find-returns-then-slices_eq-clause-hit-goal {𝓁}
+find-returns-then-slices_eq-clause-hit known p eq =
+    let hp : p ≡ known.pos.result = sym (grind_qf only eq) in
+    let b_eq = known.index-3.ensures.value ∙ between-eq-take-drop known.args.hay.now known.pos.result known.len-nlen.result in
+    let n_eq = (known.slices_eq.ensures.value).0 known.if-slices_eq.is in
+    let h_slice : take (length known.args.needle.now) (drop p known.args.hay.now) ≡ known.args.needle.now =
+        ap (λ q. take (length known.args.needle.now) (drop q known.args.hay.now)) hp
+        ∙ ap (λ n. take n (drop known.pos.result known.args.hay.now)) (sym known.len-nlen.ensures.value)
+        ∙ sym b_eq
+        ∙ n_eq in
+    let tz = known.trailing_zeros.result in
+    let tz_spec = known.trailing_zeros.ensures.value.below_one (omega only known.loop-m-test.is) in
+    let tz_lt : tz < 32 = lt-32-of-bit-set known.loop-m.m tz known.loop-m.invariant.5 tz_spec.1 in
+    ( omega only (hp, known.pos.is, known.loop-m.invariant.0, known.loop-m.invariant.1, tz_lt, known.len-nlen.ensures.value, known.len-hlen.ensures.value)
+    , h_slice
+    )
+
+pub find-returns-then-slices_eq-clause-first {𝓁} : find-returns-then-slices_eq-clause-first-goal {𝓁}
+find-returns-then-slices_eq-clause-first known p j eq jlt hm =
+    let hp : p ≡ known.pos.result = sym (grind_qf only eq) in
+    let tz = known.trailing_zeros.result in
+    let mpos : 0 < known.loop-m.m = omega only known.loop-m-test.is in
+    let tz_spec = known.trailing_zeros.ensures.value.below_one mpos in
+    elim (dec_lt j known.loop-i.i) [
+      | yes lt_i ↦ known.loop-m.invariant.6 j lt_i hm
+      | no nlt_i ↦
+          let k = j - known.loop-i.i in
+          let k_lt_tz : k < tz = omega only (nlt_i, jlt, hp, known.pos.is) in
+          let k_lt_32 : k < 32 = omega only (k_lt_tz, lt-32-of-bit-set known.loop-m.m tz known.loop-m.invariant.5 tz_spec.1) in
+          let hm' : IsMatchAt known.args.hay.now known.args.needle.now (known.loop-i.i + k) =
+              subst (IsMatchAt known.args.hay.now known.args.needle.now) (sym (omega only nlt_i)) hm in
+          let bit1 = known.loop-m.invariant.7 k k_lt_32 hm' in
+          let bit0 : test_bit known.loop-m.m k ≡ false =
+              grind_qf only (test_bit-mod-two-pow tz known.loop-m.m k, known.trailing_zeros.ensures.value.zeros, k_lt_tz, zero-test_bit k) in
+          absurd (grind_qf only (test_bit_def known.loop-m.m k, bit1, bit0))
+    ]
+
+pub find-loop-m-preserved {𝓁} : find-loop-m-preserved-goal {𝓁}
+find-loop-m-preserved known =
+    let m = known.loop-m.m in
+    let tz = known.trailing_zeros.result in
+    let mpos : 0 < m = omega only known.loop-m-test.is in
+    let tz_spec = known.trailing_zeros.ensures.value.below_one mpos in
+    ( known.loop-m.invariant.0
+    , known.loop-m.invariant.1
+    , known.loop-m.invariant.2
+    , known.loop-m.invariant.3
+    , known.loop-m.invariant.4
+    , omega only (known.loop-m.invariant.5, bit_and-le_left m (m - 1), known.m-2.is)
+    , known.loop-m.invariant.6
+    , λ k klt hm.
+        let b1 = known.loop-m.invariant.7 k klt hm in
+        let b_clear = test_bit-clear-lowest-w 32 m tz k known.trailing_zeros.ensures.value known.loop-m-test.is in
+        let ne_tz : k ≢ tz = λ keq.
+            let b_eq = known.index-3.ensures.value ∙ between-eq-take-drop known.args.hay.now known.pos.result known.len-nlen.result in
+            let eq_pos : known.pos.result ≡ known.loop-i.i + k = omega only (known.pos.is, keq) in
+            let slice_eq : known.index-3.result.now ≡ known.args.needle.now =
+                b_eq ∙ ap (λ q. take known.len-nlen.result (drop q known.args.hay.now)) eq_pos
+                ∙ ap (λ n. take n (drop (known.loop-i.i + k) known.args.hay.now)) known.len-nlen.ensures.value
+                ∙ hm.1 in
+            let ret_true = (known.slices_eq.ensures.value).1 slice_eq in
+            absurd (grind_qf only (ret_true, known.if-slices_eq.is)) in
+        let t_next : test_bit known.m-2.result k ≡ true =
+            ap (λ x. test_bit x k) known.m-2.is ∙ b_clear ∙ grind_qf only (ne_tz, test_bit_def m k, b1) in
+        sym (test_bit_def known.m-2.result k) ∙ t_next
+    )
+
+pub find-loop-i-preserved {𝓁} : find-loop-i-preserved-goal {𝓁}
+find-loop-i-preserved known =
+    ( omega only (known.loop-i-test.is, known.i.is)
+    , known.loop-i.invariant.1
+    , known.loop-i.invariant.2
+    , known.loop-i.invariant.3
+    , known.loop-i.invariant.4
+    , known.loop-i.invariant.5
+    , known.loop-i.invariant.6
+    , λ j jlt hm.
+        elim (dec_lt j known.loop-i.i) [
+          | yes lt_i ↦ known.loop-m.invariant.6 j lt_i hm
+          | no nlt_i ↦
+              let k = j - known.loop-i.i in
+              let k_lt_32 : k < 32 = omega only (nlt_i, jlt, known.i.is) in
+              let hm' : IsMatchAt known.args.hay.now known.args.needle.now (known.loop-i.i + k) =
+                  subst (IsMatchAt known.args.hay.now known.args.needle.now) (sym (omega only nlt_i)) hm in
+              let bit1 = known.loop-m.invariant.7 k k_lt_32 hm' in
+              absurd (grind_qf only (known.loop-m-test.is, bit1))
+        ]
+    )
+
+pub find-returns-then-slices_eq-2-clause-hit {𝓁} : find-returns-then-slices_eq-2-clause-hit-goal {𝓁}
+find-returns-then-slices_eq-2-clause-hit known p eq =
+    let hp : p ≡ known.loop-i-2.i = sym (grind_qf only eq) in
+    let b_eq = known.index-then-hay-first.ensures.value ∙ between-eq-take-drop known.args.hay.now known.loop-i-2.i known.len-nlen.result in
+    let n_eq = (known.slices_eq-then-hay-first.ensures.value).0 known.if-slices_eq-then-hay-first.is in
+    let h_slice : take (length known.args.needle.now) (drop p known.args.hay.now) ≡ known.args.needle.now =
+        ap (λ q. take (length known.args.needle.now) (drop q known.args.hay.now)) hp
+        ∙ ap (λ n. take n (drop known.loop-i-2.i known.args.hay.now)) (sym known.len-nlen.ensures.value)
+        ∙ sym b_eq
+        ∙ n_eq in
+    ( omega only (hp, known.loop-i-2-test.is, known.loop-i-2.invariant.1, known.len-hlen.ensures.value, known.len-nlen.ensures.value)
+    , h_slice
+    )
+
+pub find-loop-i-2-preserved {𝓁} : find-loop-i-2-preserved-goal {𝓁}
+find-loop-i-2-preserved known =
+    ( omega only (known.loop-i-2-test.is, known.i.is)
+    , known.loop-i-2.invariant.1
+    , known.loop-i-2.invariant.2
+    , known.loop-i-2.invariant.3
+    , λ j jlt hm.
+        elim (dec_lt j known.loop-i-2.i) [
+          | yes lt_i ↦ known.loop-i-2.invariant.4 j lt_i hm
+          | no nlt_i ↦
+              let eq_j : j ≡ known.loop-i-2.i = omega only (nlt_i, jlt, known.i.is) in
+              elim known.not-then-hay-first.branch [
+                | inl ne ↦
+                    let elem = get_elem?-eq-get_or-val known.args.hay.now known.loop-i-2.i known.element-hay.value known.element-hay.is in
+                    not-match-if-first-ne known.args.hay.now known.args.needle.now j (omega only (known.loop-i-2.invariant.2, known.len-nlen.ensures.value))
+                      (grind_qf only (eq_j, elem, ne.if-hay-first.is, known.loop-i-2.invariant.3)) hm
+                | inr eqh ↦
+                    let b_eq = eqh.index-then-hay-first.ensures.value ∙ between-eq-take-drop known.args.hay.now known.loop-i-2.i known.len-nlen.result in
+                    let slice_eq : eqh.index-then-hay-first.result.now ≡ known.args.needle.now =
+                        b_eq ∙ ap (λ q. take known.len-nlen.result (drop q known.args.hay.now)) (sym eq_j)
+                        ∙ ap (λ n. take n (drop j known.args.hay.now)) known.len-nlen.ensures.value
+                        ∙ hm.1 in
+                    let ret_true = (eqh.slices_eq-then-hay-first.ensures.value).1 slice_eq in
+                    absurd (grind_qf only (ret_true, eqh.if-slices_eq-then-hay-first.is))
+              ]
+        ]
+    )

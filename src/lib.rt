@@ -1,14 +1,19 @@
 #![targets("x86_64-linux")]
 
 //! Rattle (AVX2 SIMD) port of gajae-rust's `gjc-hot` byte-scanning hot paths.
+//! All 8 functions are `#[total]` with full functional correctness contracts.
 
 use core::simd::prelude::*;
+
+ghost { from native.List use get_or, take, drop };
 
 const VLEN: usize = 32;
 
 #[total]
 #[inline]
-fn slices_eq(a: &[u8], b: &[u8]) -> bool {
+fn slices_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ true ↔ a.now ≡ b.now }
+{
     if a.len() != b.len() {
         return false;
     }
@@ -26,7 +31,7 @@ fn slices_eq(a: &[u8], b: &[u8]) -> bool {
 #[total]
 #[inline]
 pub fn count_newlines(buf: &[u8]) -> usize
-    ensures { result ≤ length buf.now }
+    ensures { result ≡ specs.count_nl buf.now }
 {
     let len = buf.len();
     let nl = u8x32::splat(b'\n');
@@ -49,7 +54,9 @@ pub fn count_newlines(buf: &[u8]) -> usize
 
 /// Collect byte offsets of all `\n` in `buf`.
 #[total]
-pub fn newline_offsets(buf: &[u8]) -> Vec<usize> {
+pub fn newline_offsets(buf: &[u8]) -> Vec<usize>
+    ensures { result ≡ specs.nl_offsets buf.now 0 }
+{
     let len = buf.len();
     let nl = u8x32::splat(b'\n');
     let mut out: Vec<usize> = Vec::with_capacity(len / 64);
@@ -76,7 +83,11 @@ pub fn newline_offsets(buf: &[u8]) -> Vec<usize> {
 /// Zero-allocation chunked variant matching `gjc_hot_newline_offsets`.
 #[total]
 pub fn newline_offsets_chunked(buf: &[u8], start: usize, out: &mut [usize]) -> (usize, usize)
-    ensures { (result.0 ≤ length out.old) × (result.1 ≤ length buf.now) }
+    ensures {
+        (result.0 ≤ length out.old)
+        × (result.1 ≤ length buf.now)
+        × (take result.0 out.new ≡ specs.nl_offsets (take (result.1 - min start (length buf.now)) (drop (min start (length buf.now)) buf.now)) (min start (length buf.now)))
+    }
 {
     let len = buf.len();
     let cap = out.len();
@@ -86,7 +97,7 @@ pub fn newline_offsets_chunked(buf: &[u8], start: usize, out: &mut [usize]) -> (
     while i + VLEN <= len && n + VLEN <= cap {
         let chunk = u8x32::from_slice(&buf[i..i + VLEN]);
         let mut mask = chunk.simd_eq(nl).to_bitmask();
-        while mask != 0 && n < cap {
+        while mask != 0 {
             let bit = mask.trailing_zeros() as usize;
             out[n] = i + bit;
             n += 1;
@@ -108,7 +119,7 @@ pub fn newline_offsets_chunked(buf: &[u8], start: usize, out: &mut [usize]) -> (
 /// Returns `Some((body_end, total_consumed))`.
 #[total]
 pub fn sse_event_end(buf: &[u8]) -> Option<(usize, usize)>
-    ensures { (b e : ℕ) → result ≡ Some (b, e) → (b < e) × (e ≤ length buf.now) }
+    ensures { (b e : ℕ) → result ≡ Some (b, e) → specs.IsSseAt buf.now b e }
 {
     let len = buf.len();
     let nl = u8x32::splat(b'\n');
@@ -133,8 +144,12 @@ pub fn sse_event_end(buf: &[u8]) -> Option<(usize, usize)>
             break;
         }
         let line_end = i;
+        let first_b = buf[line_end];
+        if first_b != b'\n' && first_b != b'\r' {
+            return None;
+        }
         let mut j = i;
-        if buf[j] == b'\r' {
+        if first_b == b'\r' {
             j += 1;
             if j >= len {
                 return None;
@@ -166,7 +181,9 @@ pub fn sse_event_end(buf: &[u8]) -> Option<(usize, usize)>
 /// First occurrence of `needle` in `hay` using first+last byte SIMD prefilter.
 #[total]
 pub fn find(hay: &[u8], needle: &[u8]) -> Option<usize>
-    ensures { (p : ℕ) → result ≡ Some p → p + length needle.now ≤ length hay.now }
+    ensures hit { (p : ℕ) → result ≡ Some p → specs.IsMatchAt hay.now needle.now p }
+    ensures first { (p j : ℕ) → result ≡ Some p → j < p → ¬ specs.IsMatchAt hay.now needle.now j }
+    ensures miss { result ≡ None → (j : ℕ) → ¬ specs.IsMatchAt hay.now needle.now j }
 {
     let nlen = needle.len();
     if nlen == 0 {
@@ -208,7 +225,9 @@ pub fn find(hay: &[u8], needle: &[u8]) -> Option<usize>
 #[total]
 #[inline]
 pub fn utf8_floor_bytes(buf: &[u8], max: usize) -> usize
-    ensures { (result ≤ max) × (result ≤ length buf.now) }
+    ensures bounds { (result ≤ max) × (result ≤ length buf.now) }
+    ensures lead { 0 < result → result < length buf.now → ¬ specs.IsCont (get_or buf.now result 0) }
+    ensures maximal { (k : ℕ) → result < k → k ≤ max → k < length buf.now → specs.IsCont (get_or buf.now k 0) }
 {
     let len = buf.len();
     if max >= len {
@@ -224,7 +243,9 @@ pub fn utf8_floor_bytes(buf: &[u8], max: usize) -> usize
 #[total]
 #[inline]
 pub fn utf8_floor(s: &str, max: usize) -> usize
-    ensures { (result ≤ max) × (result ≤ length s.now) }
+    ensures bounds { (result ≤ max) × (result ≤ length s.now) }
+    ensures lead { 0 < result → result < length s.now → ¬ specs.IsCont (get_or s.now result 0) }
+    ensures maximal { (k : ℕ) → result < k → k ≤ max → k < length s.now → specs.IsCont (get_or s.now k 0) }
 {
     utf8_floor_bytes(s.as_bytes(), max)
 }

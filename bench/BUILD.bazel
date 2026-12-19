@@ -20,3 +20,16 @@ rattle_binary(
         "@rattle//library/std",
     ],
 )
+
+rattle_binary(
+    name = "find_ablation",
+    fallback = False,
+    o3 = True,
+    proved = False,
+    whole_program = True,
+    root = "src/find_ablation.rt",
+    deps = [
+        "//:gjc_hot",
+        "@rattle//library/std",
+    ],
+)

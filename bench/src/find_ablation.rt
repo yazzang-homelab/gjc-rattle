@@ -1,0 +1,100 @@
+#![targets("x86_64-linux")]
+
+use core::hint::black_box;
+use gjc_hot::find;
+use std::env;
+use std::fs;
+use std::time::Instant;
+
+fn make_synth() -> Vec<u8> {
+    let mut text = Vec::with_capacity(64 << 20);
+    let mut x: u64 = 0x2545F4914F6CDD1D;
+    let target_len = 64 << 20;
+    while text.len() < target_len {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let len = 10 + (x % 90) as usize;
+        let ch = b'a' + (x % 26) as u8;
+        let mut k = 0;
+        while k < len {
+            text.push(ch);
+            k += 1;
+        }
+        text.push(b'\n');
+    }
+    text
+}
+
+fn make_sse() -> Vec<u8> {
+    let mut sse = Vec::with_capacity(64 << 20);
+    let sample = b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world lorem ipsum\"}}\n\n";
+    while sse.len() < (64 << 20) {
+        sse.extend_from_slice(sample);
+    }
+    sse
+}
+
+fn bench_one(label: &str, data: &[u8], needle: &[u8], mib: f64) {
+    let mut best = 1e18_f64;
+    let mut last = None;
+    let mut r = 0;
+    while r < 5 {
+        let t = Instant::now();
+        let mut rep = 0;
+        while rep < 5 {
+            last = black_box(find(black_box(data), black_box(needle)));
+            rep += 1;
+        }
+        let dt = t.elapsed().as_secs_f64() / 5.0;
+        if dt < best {
+            best = dt;
+        }
+        r += 1;
+    }
+    println!("{:<32} {:>10.1} MiB/s  pos={:?}", label, mib / best, last);
+}
+
+fn bench_corpus(name: &str, data: &[u8]) {
+    let mib = data.len() as f64 / (1 << 20) as f64;
+    println!("\n=== Corpus: {} ({} bytes) ===", name, data.len());
+    bench_one("zzzz-not-present-needle", data, b"zzzz-not-present-needle", mib);
+    bench_one("aaaa-not-present-aaaa", data, b"aaaa-not-present-aaaa", mib);
+    bench_one("async fn execute_tool_call_never", data, b"async fn execute_tool_call_never", mib);
+    bench_one("\"type\":\"content_block_stop\"", data, b"\"type\":\"content_block_stop\"", mib);
+    bench_one("fn gjc_hot_utf8_floor", data, b"fn gjc_hot_utf8_floor", mib);
+}
+
+#[unconfined]
+fn main() {
+    let synth = make_synth();
+    bench_corpus("A_synth_gjc_hot", &synth);
+
+    if let Some(p) = env::args().nth(1) {
+        let src = fs::read(&p).unwrap();
+        bench_corpus("B_real_rust_src", &src);
+    }
+
+    let sse = make_sse();
+    bench_corpus("C_sse_jsonl", &sse);
+
+    // Tiny 251-byte haystack micro-test
+    let tiny = b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world lorem ipsum\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"abc\"}}\n\n";
+    let needle = b"\"type\":\"content_block_stop\"";
+    let mut best = 1e18_f64;
+    let mut r = 0;
+    while r < 5 {
+        let t = Instant::now();
+        let mut rep = 0;
+        while rep < 100_000 {
+            let _ = black_box(find(black_box(tiny), black_box(needle)));
+            rep += 1;
+        }
+        let dt = t.elapsed().as_secs_f64() / 100_000.0;
+        if dt < best {
+            best = dt;
+        }
+        r += 1;
+    }
+    println!("\n=== Tiny 251-byte haystack ===\nrattle: {:.1} ns/op", best * 1e9);
+}
